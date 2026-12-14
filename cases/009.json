@@ -1,0 +1,8 @@
+{
+  "case_id": "REPAIR-009",
+  "item": "rotating laser",
+  "fault": "leveling timeout",
+  "email": "buero@example.org",
+  "packaging": "padded_box",
+  "order_type": "standard"
+}

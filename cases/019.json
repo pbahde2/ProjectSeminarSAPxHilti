@@ -1,0 +1,8 @@
+{
+  "case_id": "REPAIR-019",
+  "item": "display module",
+  "fault": "backlight failure",
+  "email": "buero@example.org",
+  "packaging": "none",
+  "order_type": "component"
+}

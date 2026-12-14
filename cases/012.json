@@ -1,0 +1,8 @@
+{
+  "case_id": "REPAIR-012",
+  "item": "rotating laser",
+  "fault": "calibration drift",
+  "email": "lager@example.org",
+  "packaging": "none",
+  "order_type": "standard"
+}

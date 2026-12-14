@@ -1,0 +1,8 @@
+{
+  "case_id": "REPAIR-004",
+  "item": "suction motor",
+  "fault": "bearing noise",
+  "email": "lager@example.org",
+  "packaging": "standard_box",
+  "order_type": "component"
+}

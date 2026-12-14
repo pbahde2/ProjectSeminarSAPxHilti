@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "repair-agent"
+version = "0.1.0"
+description = "Single-agent experiments with replaceable process knowledge"
+requires-python = ">=3.11"
+dependencies = [
+    "langchain>=1.0,<2",
+    "langchain-core>=1.0,<2",
+    "pydantic>=2.10,<3",
+    "pypdf>=5,<8",
+    "python-dotenv>=1.0,<2",
+    "typing-extensions>=4.12,<5",
+]
+
+[project.optional-dependencies]
+anthropic = ["langchain-anthropic>=1.0,<2"]
+openai = ["langchain-openai>=1.0,<2"]
+mlflow = ["mlflow-skinny>=3.7,<4", "sqlalchemy>=2,<3", "alembic>=1.14,<2"]
+test = ["pytest>=8,<10", "ruff>=0.9"]
+
+[tool.setuptools]
+packages = ["repair_agent"]
+
+[tool.ruff]
+line-length = 100

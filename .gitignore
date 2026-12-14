@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+# Local credentials and per-developer variants. Only the empty template is shared.
+.env*
+*.env
+!/.env.example
+.DS_Store
+runs/
+mlruns/
+mlflow.db*

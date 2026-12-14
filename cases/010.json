@@ -1,0 +1,8 @@
+{
+  "case_id": "REPAIR-010",
+  "item": "rotary head",
+  "fault": "rotation stall",
+  "email": "technik@example.org",
+  "packaging": "none",
+  "order_type": "component"
+}

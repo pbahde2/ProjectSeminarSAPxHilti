@@ -1,0 +1,8 @@
+{
+  "case_id": "REPAIR-014",
+  "item": "air cleaner",
+  "fault": "filter sensor error",
+  "email": "disposition@example.org",
+  "packaging": "none",
+  "order_type": "standard"
+}
