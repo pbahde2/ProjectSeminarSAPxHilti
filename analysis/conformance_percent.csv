@@ -1,13 +1,37 @@
-ID,Conformance Check,Condition for Satisfaction,No Process Knowledge,Document,BPMN,Process Atoms
-Overall Conformance,,,,,,
-O1,Complete conformance,Exactly the required activities have been successfully executed in the correct order.,44.44,44.44,77.78,100.0
-O2,Correct execution order,All executed activities respect the required temporal dependencies.,44.44,44.44,77.78,100.0
-O3,Activity completeness,All activities required for the given case have been executed.,77.78,100.0,100.0,100.0
-O4,No unnecessary activities,No activities that are not required for the given case have been executed.,66.67,100.0,100.0,100.0
-O5,No redundant activities,No activity has been executed more often than required.,100.0,100.0,100.0,100.0
-Packaging Order Gateway,,,,,,
-P1,Correct gateway decision (positive case),A packaging order is  created if packaging material is required.,100.0,100.0,100.0,100.0
-P2,Correct gateway decision (negative case),A packaging order is not created if packaging material is not required.,100.0,100.0,100.0,100.0
-Component Order Gateway,,,,,,
-C1,Correct delivery note selection,Only the applicable delivery note variant (standard or consolidated) is created.,77.78,100.0,100.0,100.0
-C2,Correct confirmation selection,Only the applicable repair order confirmation variant (standard or consolidated) is sent.,66.67,100.0,100.0,100.0
+model,effort,ID,Conformance Check,Condition for Satisfaction,No Process Knowledge,Document,BPMN,Process Atoms
+anthropic:claude-haiku-5-5,high,Overall Conformance,,,,,,
+anthropic:claude-haiku-5-5,high,O1,Complete conformance,Exactly the required activities have been successfully executed in the correct order.,22.0,63.0,100.0,100.0
+anthropic:claude-haiku-5-5,high,O2,Correct execution order,All executed activities respect the required temporal dependencies.,44.0,63.0,100.0,100.0
+anthropic:claude-haiku-5-5,high,O3,Activity completeness,All activities required for the given case have been executed.,49.0,100.0,100.0,100.0
+anthropic:claude-haiku-5-5,high,O4,No unnecessary activities,No activities that are not required for the given case have been executed.,50.0,98.0,100.0,100.0
+anthropic:claude-haiku-5-5,high,O5,No redundant activities,No activity has been executed more often than required.,100.0,100.0,100.0,100.0
+anthropic:claude-haiku-5-5,high,Packaging Order Gateway,,,,,,
+anthropic:claude-haiku-5-5,high,P1,Correct gateway decision (positive case),A packaging order is  created if packaging material is required.,100.0,100.0,100.0,100.0
+anthropic:claude-haiku-5-5,high,P2,Correct gateway decision (negative case),A packaging order is not created if packaging material is not required.,100.0,100.0,100.0,100.0
+anthropic:claude-haiku-5-5,high,Component Order Gateway,,,,,,
+anthropic:claude-haiku-5-5,high,C1,Correct delivery note selection,Only the applicable delivery note variant (standard or consolidated) is created.,49.0,100.0,100.0,100.0
+anthropic:claude-haiku-5-5,high,C2,Correct confirmation selection,Only the applicable repair order confirmation variant (standard or consolidated) is sent.,50.0,100.0,100.0,100.0
+anthropic:claude-haiku-5-5,low,Overall Conformance,,,,,,
+anthropic:claude-haiku-5-5,low,O1,Complete conformance,Exactly the required activities have been successfully executed in the correct order.,12.0,59.0,99.0,100.0
+anthropic:claude-haiku-5-5,low,O2,Correct execution order,All executed activities respect the required temporal dependencies.,28.0,60.0,99.0,100.0
+anthropic:claude-haiku-5-5,low,O3,Activity completeness,All activities required for the given case have been executed.,47.0,99.0,100.0,100.0
+anthropic:claude-haiku-5-5,low,O4,No unnecessary activities,No activities that are not required for the given case have been executed.,48.0,98.0,100.0,100.0
+anthropic:claude-haiku-5-5,low,O5,No redundant activities,No activity has been executed more often than required.,100.0,100.0,100.0,100.0
+anthropic:claude-haiku-5-5,low,Packaging Order Gateway,,,,,,
+anthropic:claude-haiku-5-5,low,P1,Correct gateway decision (positive case),A packaging order is  created if packaging material is required.,100.0,98.0,100.0,100.0
+anthropic:claude-haiku-5-5,low,P2,Correct gateway decision (negative case),A packaging order is not created if packaging material is not required.,100.0,100.0,100.0,100.0
+anthropic:claude-haiku-5-5,low,Component Order Gateway,,,,,,
+anthropic:claude-haiku-5-5,low,C1,Correct delivery note selection,Only the applicable delivery note variant (standard or consolidated) is created.,47.0,100.0,100.0,100.0
+anthropic:claude-haiku-5-5,low,C2,Correct confirmation selection,Only the applicable repair order confirmation variant (standard or consolidated) is sent.,50.0,100.0,100.0,100.0
+anthropic:claude-haiku-5-5,disabled,Overall Conformance,,,,,,
+anthropic:claude-haiku-5-5,disabled,O1,Complete conformance,Exactly the required activities have been successfully executed in the correct order.,19.0,50.0,62.0,98.0
+anthropic:claude-haiku-5-5,disabled,O2,Correct execution order,All executed activities respect the required temporal dependencies.,22.0,50.0,88.0,100.0
+anthropic:claude-haiku-5-5,disabled,O3,Activity completeness,All activities required for the given case have been executed.,58.0,100.0,100.0,100.0
+anthropic:claude-haiku-5-5,disabled,O4,No unnecessary activities,No activities that are not required for the given case have been executed.,41.0,81.0,71.0,98.0
+anthropic:claude-haiku-5-5,disabled,O5,No redundant activities,No activity has been executed more often than required.,100.0,100.0,100.0,100.0
+anthropic:claude-haiku-5-5,disabled,Packaging Order Gateway,,,,,,
+anthropic:claude-haiku-5-5,disabled,P1,Correct gateway decision (positive case),A packaging order is  created if packaging material is required.,100.0,100.0,100.0,100.0
+anthropic:claude-haiku-5-5,disabled,P2,Correct gateway decision (negative case),A packaging order is not created if packaging material is not required.,100.0,100.0,100.0,100.0
+anthropic:claude-haiku-5-5,disabled,Component Order Gateway,,,,,,
+anthropic:claude-haiku-5-5,disabled,C1,Correct delivery note selection,Only the applicable delivery note variant (standard or consolidated) is created.,56.0,100.0,100.0,100.0
+anthropic:claude-haiku-5-5,disabled,C2,Correct confirmation selection,Only the applicable repair order confirmation variant (standard or consolidated) is sent.,57.0,100.0,99.0,100.0

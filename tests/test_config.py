@@ -1,8 +1,9 @@
 """Use temporary credentials and a fake provider. Never read a developer's .env."""
 
+import json
 import os
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 from uuid import uuid4
 
 import pytest
@@ -19,6 +20,7 @@ def provider(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     with patch.dict(os.environ), patch("repair_agent.agent.init_chat_model") as factory:
         for key in (
+            "REPAIR_MODELS",
             "REPAIR_MODEL",
             "REPAIR_EFFORT",
             "OPENAI_API_KEY",
@@ -55,7 +57,11 @@ def test_template_and_provider_switching(provider, capsys):
     assert not Path("runs").exists()
     os.environ["ANTHROPIC_API_KEY"] = uuid4().hex
     assert main([SAMPLE]) == 0
-    provider.assert_called_once_with("anthropic:claude-haiku-5-5", output_config={"effort": "low"})
+    assert provider.call_args_list == [
+        call("anthropic:claude-haiku-5-5", output_config={"effort": "high"}),
+        call("anthropic:claude-haiku-5-5", output_config={"effort": "low"}),
+        call("anthropic:claude-haiku-5-5", thinking={"type": "disabled"}),
+    ]
     openai = [SAMPLE, "--model", "openai:gpt-4.1-mini"]
     with pytest.raises(SystemExit):
         main(openai)
@@ -82,3 +88,41 @@ def test_api_key_stays_out_of_errors_and_logs(provider, capsys, stage, name):
     logs = list(Path("runs").iterdir())
     assert len(logs) == 3
     assert all(key not in path.read_text() for path in logs)
+
+
+def test_model_list_preview_and_override(provider, capsys):
+    os.environ["REPAIR_MODELS"] = "anthropic:a@low, anthropic:a@high, anthropic:b@low"
+    args = [
+        SAMPLE,
+        "--knowledge",
+        "all",
+        "--knowledge-dir",
+        str(ROOT / "knowledge"),
+        "--repeat",
+        "2",
+        "--preview",
+    ]
+    assert main(args) == 0
+    assert json.loads(capsys.readouterr().out)["executions"] == 24
+    assert main([*args, "--model", "anthropic:a@medium"]) == 0
+    preview = json.loads(capsys.readouterr().out)
+    assert preview["executions"] == 8
+    assert preview["models"] == [{"model": "anthropic:a", "effort": "medium"}]
+    provider.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        "anthropic:a@low,anthropic:a@low",
+        "anthropic:a@bad",
+        "anthropic:a@low,openai:b",
+        "anthropic:a@low,",
+    ],
+)
+def test_invalid_list_or_missing_key_stops_before_execution(provider, spec):
+    os.environ.update(REPAIR_MODELS=spec, ANTHROPIC_API_KEY="dummy")
+    with pytest.raises(SystemExit):
+        main([SAMPLE])
+    provider.assert_not_called()
+    assert not Path("runs").exists()

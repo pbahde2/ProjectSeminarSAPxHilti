@@ -98,7 +98,11 @@ def evaluate(logs: Path = DEFAULT_LOGS) -> list[dict]:
             raise ValueError(f"Unknown knowledge configuration in run {rid}")
         attempts = sorted(groups[rid], key=lambda event: int(event["event_index"]))
         for index, event in enumerate(attempts, start=1):
-            if int(event["event_index"]) != index or any(event[k] != run[k] for k in META):
+            if (
+                int(event["event_index"]) != index
+                or any(event[k] != run[k] for k in META)
+                or ("effort" in event and event["effort"] != run.get("effort", ""))
+            ):
                 raise ValueError(f"Inconsistent event order or metadata in run {rid}")
             if event["status"] not in {"ok", "error"}:
                 raise ValueError(f"Unknown event status in run {rid}")
@@ -123,6 +127,7 @@ def evaluate(logs: Path = DEFAULT_LOGS) -> list[dict]:
         results.append(
             {
                 **{key: run[key] for key in META},
+                "effort": run.get("effort") or "default",
                 "run_status": run["status"],
                 "tool_errors": errors,
                 "expected_sequence": " > ".join(expected),
@@ -145,29 +150,35 @@ def evaluate(logs: Path = DEFAULT_LOGS) -> list[dict]:
 def summarize(results: list[dict]) -> tuple[list[dict], list[dict]]:
     """Return worksheet-shaped percentages and a numeric breakdown of denominators."""
     matrix, counts = [], []
-    for template_row in TEMPLATE:
-        row = template_row.copy()
-        matrix.append(row)
-        if not row["Conformance Check"]:
-            continue
-        check = row["ID"]
-        for config, label in LABELS.items():
-            eligible = [
-                r[check] for r in results if r["knowledge"] == config and r[check] is not None
-            ]
-            passed, total = sum(eligible), len(eligible)
-            rate = round(100 * passed / total, 2) if total else None
-            row[label] = rate
-            counts.append(
-                {
-                    "ID": check,
-                    "knowledge": config,
-                    "passed": passed,
-                    "applicable": total,
-                    "failed": total - passed,
-                    "percent": rate,
-                }
-            )
+    groups = defaultdict(list)
+    for result in results:
+        groups[(result["model"], result["effort"])].append(result)
+    for (model, effort), group in groups.items():
+        for template_row in TEMPLATE:
+            row = {"model": model, "effort": effort, **template_row}
+            matrix.append(row)
+            if not row["Conformance Check"]:
+                continue
+            check = row["ID"]
+            for config, label in LABELS.items():
+                eligible = [
+                    r[check] for r in group if r["knowledge"] == config and r[check] is not None
+                ]
+                passed, total = sum(eligible), len(eligible)
+                rate = round(100 * passed / total, 2) if total else None
+                row[label] = rate
+                counts.append(
+                    {
+                        "model": model,
+                        "effort": effort,
+                        "ID": check,
+                        "knowledge": config,
+                        "passed": passed,
+                        "applicable": total,
+                        "failed": total - passed,
+                        "percent": rate,
+                    }
+                )
     return matrix, counts
 
 

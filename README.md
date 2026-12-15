@@ -1,8 +1,10 @@
 # Process Atom–guided repair order experiments
 
-This local prototype lets one tool-calling model handle synthetic repair requests under four knowledge configurations. The experiment focuses on which activities the agent selects, how often and in what order. Each of the ten tools accepts one value from the case and returns a structured result.
+This project investigates the impact of different process knowledge representations on agentic business process execution. A tool-calling LLM executes a repair order subprocess for synthetic cases under four knowledge configurations: no process knowledge, conventional process documentation, BPMN, and Process Atoms.
 
-The [process document](knowledge/Dokument.pdf), [BPMN model](knowledge/model.bpmn) and [Process Atoms](knowledge/atoms_shuffled.json) are available. The mock functions have no SAP connection and create no real documents, shipments or messages.
+The experiment evaluates process conformance in terms of activity selection, execution order, completeness, and redundancy. Ten mock tools simulate SAP system functionalities, each accepting a case-specific input parameter and returning a structured result. All tool executions are recorded and independently evaluated against the expected process behavior.
+
+The [process document](knowledge/Dokument.pdf), [BPMN model](knowledge/model.bpmn) and [Process Atoms](knowledge/atoms.json) are available. The mock functions have no SAP connection and create no real documents, shipments or messages.
 
 ## Quick start
 
@@ -21,72 +23,26 @@ python -m repair_agent cases/001.json --knowledge all --preview
 
 ## Configure Claude or OpenAI
 
-Open **`.env`** in your editor. The [template](.env.example) selects Claude Haiku 5.5. Paste your key after the equals sign on the line for your chosen provider. You can leave the other key blank.
+List the configurations in `.env` on one line, separated by commas. The [template](.env.example) compares Claude Haiku 5.5 at high effort, low effort and with thinking disabled. All three use the same [Anthropic API key](https://console.anthropic.com/settings/keys).
 
 ```dotenv
-REPAIR_MODEL=anthropic:claude-haiku-5-5
-REPAIR_EFFORT=low
+REPAIR_MODELS=anthropic:claude-haiku-5-5@high,anthropic:claude-haiku-5-5@low,anthropic:claude-haiku-5-5@disabled
 ANTHROPIC_API_KEY=
 OPENAI_API_KEY=
 ```
 
-| Model | Set `REPAIR_MODEL` to | Where to get the key | Key variable |
-| --- | --- | --- | --- |
-| Claude Haiku 5.5 (template default) | `anthropic:claude-haiku-5-5` | [Anthropic Console](https://console.anthropic.com/settings/keys) | `ANTHROPIC_API_KEY` |
-| GPT-4.1 mini | `openai:gpt-4.1-mini` | [OpenAI Platform](https://platform.openai.com/api-keys) | `OPENAI_API_KEY` |
+Each entry uses `provider:model` with an optional `@effort` for [Claude models](https://platform.claude.com/docs/en/models/overview). Omit the suffix for the provider default. On Haiku 5.5, `@disabled` sends `thinking={"type": "disabled"}` without an effort override. The logs use `disabled` in the effort column to identify this [thinking mode](https://platform.claude.com/docs/en/build-with-claude/thinking). Choose an [effort level](https://platform.claude.com/docs/en/build-with-claude/effort) supported by the model. For OpenAI, use a tool-capable model such as `openai:gpt-4.1-mini` and set [OPENAI_API_KEY](https://platform.openai.com/api-keys). Each pair must be unique. Use `--repeat` for repeated trials.
 
-For Claude, `REPAIR_EFFORT=low` sets [response effort](https://platform.claude.com/docs/en/build-with-claude/effort) on each model call. Remove the setting to use the provider default. Other providers ignore this setting.
+### Select models for one command
 
-Save the file and run one baseline case. This contacts the selected provider and can incur API charges.
+Pass `--model` once or multiple times to override the complete list. For example, this runs one case with two Haiku settings.
 
 ```sh
-python -m repair_agent cases/001.json
+python -m repair_agent cases/001.json --knowledge atoms --model anthropic:claude-haiku-5-5@low --model anthropic:claude-haiku-5-5@disabled
 ```
 
-### Switch models
+An exported `REPAIR_MODELS` takes precedence over the file. The older `REPAIR_MODEL` and `REPAIR_EFFORT` settings still work when the list is absent. The runner checks all required provider keys before starting. Use `--preview` to see the selected models and total executions without API charges. The preview includes each distinct case and knowledge prompt once.
 
-With both keys saved, change only `REPAIR_MODEL` to switch the default. Use `--model` for a single invocation. These commands run the same case and knowledge configuration once with each provider.
-
-```sh
-python -m repair_agent cases/001.json --knowledge atoms --model anthropic:claude-haiku-5-5
-python -m repair_agent cases/001.json --knowledge atoms --model openai:gpt-4.1-mini
-```
-
-For another [Claude model](https://platform.claude.com/docs/en/models/overview), use `anthropic:` followed by its Claude API ID. Both the [Anthropic](https://docs.langchain.com/oss/python/integrations/chat/anthropic) and [OpenAI](https://docs.langchain.com/oss/python/integrations/chat/openai) integrations require a model that supports tool calling.
-
-**If the wrong model runs**, check `--model` first, then the exported shell variable `REPAIR_MODEL`, then `.env`. The runner reads `.env` from the current directory on each launch. Exported keys also take precedence over their file entries. A missing key for the selected provider stops the experiment before the first API call.
-
-**Keep keys local.** Each team member should use their own `.env`. Leave both key fields blank in `.env.example`. Git ignores the private file and its local variants. Run `git check-ignore -v .env` to verify the rule without displaying credentials. Keep keys out of cases, tasks and notebooks. See [GitHub's ignore guidance](https://docs.github.com/en/get-started/git-basics/ignoring-files) and [API key safety guidance](https://help.openai.com/en/articles/5112595-best-practices-for-api-key-safety).
-
-### Other providers
-
-For a local model, install [Ollama and its LangChain integration](https://docs.langchain.com/oss/python/integrations/chat/ollama). This example assumes the model is already available in a running local Ollama instance. Substitute the tag of your own tool-capable model.
-
-```sh
-python -m pip install langchain-ollama
-python -m repair_agent cases/001.json --model ollama:gpt-oss:20b
-```
-
-For other [LangChain chat providers](https://docs.langchain.com/oss/python/langchain/models), install the provider integration, change `REPAIR_MODEL` and put that provider's credential variable in `.env`. Hosted models receive the case, task, knowledge, tool definitions and conversation. Use synthetic data or an approved provider. Local traces also contain this information.
-
-## Run a comparison
-
-**Each command replaces the previous experiment in its output directory.** To keep results for all four knowledge settings together, use one command with `--knowledge all`. Add `--preview` to inspect the prompts without changing the saved results.
-
-```sh
-# One case with a custom task
-python -m repair_agent cases/002.json --knowledge atoms --task "Handle this repair request."
-
-# Eight independent executions of one case
-python -m repair_agent cases/002.json --knowledge all --repeat 2
-
-# All 20 cases once per knowledge configuration = 80 executions
-python -m repair_agent cases/*.json --knowledge all --repeat 1 --output runs
-```
-
-Each execution can make several billable calls. One turn is one model call, including the final response. A turn can request multiple tools. `--max-turns` defaults to 20 per execution. Omit `--temperature` to use the provider default. See `python -m repair_agent --help` for all options.
-
-The runner reads the inputs once per experiment. For each case and repetition, `all` runs baseline, document, BPMN and atoms in that order. Each execution gets a new model instance, message history and mock ID generator. The task, case, generic instructions, alphabetical tool definitions and model settings stay fixed. Only the knowledge text varies in the initial prompt. Run labels and repetition numbers stay out of the conversation. Model outputs can still vary.
 
 ### Replace the knowledge
 
@@ -95,9 +51,9 @@ The runner reads the inputs once per experiment. For each case and repetition, `
 | `baseline` (default) | No file | The same task, case and tools without process knowledge |
 | `document` | [Dokument.pdf](knowledge/Dokument.pdf) | Text extracted locally in page order |
 | `bpmn` | [model.bpmn](knowledge/model.bpmn) | BPMN XML as text |
-| `atoms` | [atoms_shuffled.json](knowledge/atoms_shuffled.json) | One fixed permutation of all 11 Process Atoms |
+| `atoms` | [atoms.json](knowledge/atoms.json) | Serialized Process Atoms |
 
-The Atoms condition uses the same saved shuffle on every execution. [atoms.json](knowledge/atoms.json) preserves the original and serves as a fallback if the shuffled file is absent.
+With `--knowledge all` each pair runs baseline, document, BPMN and atoms in that order. Each execution gets a new model instance, message history and mock ID generator. Within each comparison the task, case, generic instructions, alphabetical tool definitions and model settings stay fixed. Only the knowledge text varies in the initial prompt. Run labels and repetition numbers stay out of the conversation. Model outputs can still vary.
 
 Replace files in `knowledge/` or point `--knowledge-dir` to a directory with the same filenames. The loader appends the selected text to the system message. It reads BPMN XML and Atoms JSON as UTF-8 text.
 
@@ -173,7 +129,7 @@ Three additional tools are enabled alongside the seven process activities. The a
 
 The latest experiment is saved directly in `runs/` or the directory specified by `--output`. The runner replaces its previous CSVs, JSON traces and optional MLflow database when it finishes processing all cases, including any failed executions. Previews, invalid inputs and interruptions during execution leave the previous results intact.
 
-Start with `runs.csv` to compare `tool_sequence` by `model`, `case_id` and `knowledge`.
+Start with `runs.csv` to compare `tool_sequence` by `model`, `effort`, `case_id` and `knowledge`.
 
 | File | Contents |
 | --- | --- |
@@ -181,7 +137,7 @@ Start with `runs.csv` to compare `tool_sequence` by `model`, `case_id` and `know
 | `runs.csv` | One row per execution with both case flags, duration, attempt count, error count and `tool_sequence`. This JSON array lists successfully executed tool names in order, preserves duplicates and is empty if no tools ran successfully. |
 | `events.csv` | One row per attempt. `tool` records the name the model called. `activity_id` and `activity` identify the business activity for scoring and process mining. Inputs and outputs are JSON encoded. |
 
-**Use `run_id` as the process mining case key.** The original `case_id` groups repeated trials of the same input. Map `activity` to the activity name and `finished_at` to the completion timestamp. Sort by `event_index` within each run. `turn` groups calls requested together. Timestamps are ISO 8601 UTC and durations are milliseconds.
+**Use `run_id` as the process mining case key.** The original `case_id` groups repeated trials of the same input. Map `activity` to the activity name and `finished_at` to the completion timestamp. Sort by `event_index` within each run. `turn` identifies the model call that requested the activity. Rejected multi-call replies appear in the JSON model trace and generate no tool events. Timestamps are ISO 8601 UTC and durations are milliseconds.
 
 Filter `events.csv` by `status == "ok"` for executed activities, or retain `error` rows to study failed attempts. An executed activity can still be unnecessary or out of order. The runner makes no conformance judgment.
 
@@ -196,7 +152,7 @@ The runner keeps partial traces and continues the experiment after a failed exec
 
 ### Conformance analysis
 
-Run all cells in the [notebook](analysis/conformance.ipynb) or run `python analysis/conformance.py` to analyze the latest experiment in `runs/`. For a custom output directory, pass its path to the script. The [percentages](analysis/conformance_percent.csv), [counts](analysis/conformance_counts.csv) and [per-run checks](analysis/conformance_by_run.csv) are saved in `analysis/`. No model calls are needed.
+Run all cells in the [notebook](analysis/conformance.ipynb) or run `python analysis/conformance.py` to analyze the latest experiment in `runs/`. For a custom output directory, pass its path to the script. The [percentages](analysis/conformance_percent.csv), [counts](analysis/conformance_counts.csv) and [per-run checks](analysis/conformance_by_run.csv) are saved in `analysis/`. The notebook and all three CSVs separate results by model and effort. The analysis reads recorded settings from the logs, so editing `.env` cannot relabel a previous experiment. No model calls are needed.
 
 ### Optional MLflow
 
@@ -230,6 +186,6 @@ The [ABM reference implementation](https://github.com/a-rebmann/ABM) inspired th
 
 - [inputs.py](repair_agent/inputs.py) defines the case schema, generic instructions and knowledge file mapping.
 - [tools.py](repair_agent/tools.py) maps public names such as `open_repair_order` to Python functions such as `create_repair_order()`. Function names serve as stable activity IDs. Docstrings describe capabilities. Pydantic validates the arguments and results against the annotated signatures. Simulated document IDs appear only in results. To extend the tool set, add a function and register its public name in `TOOLS`. The mocks never check order, prior records, flag values or business correctness.
-- [agent.py](repair_agent/agent.py) uses LangChain's `init_chat_model` and `bind_tools`. Each turn executes the model's calls sequentially, returns results or validation errors as tool messages and lets the model decide how to continue. Only registered functions can run.
+- [agent.py](repair_agent/agent.py) uses LangChain's `init_chat_model` and `bind_tools`. Each turn allows one tool call and returns its result or validation error before the next decision. Only registered functions can run.
 - [tracing.py](repair_agent/tracing.py) records agent, model and tool spans at their call boundaries and derives the CSVs directly from the trace. Optional [MLflow spans](https://mlflow.org/docs/latest/genai/tracing/app-instrumentation/manual-tracing/) mirror those boundaries, including rejected tool attempts.
 - [`__main__.py`](repair_agent/__main__.py) loads the local configuration, checks the selected provider's key, runs the experiment and saves outputs.

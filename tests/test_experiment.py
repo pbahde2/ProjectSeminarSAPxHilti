@@ -128,13 +128,14 @@ def test_case_categories_are_required(field):
         Case.model_validate(data)
 
 
-def test_fixed_atoms_have_the_same_content_in_a_new_order():
-    directory = ROOT / "knowledge"
-    original = json.loads((directory / "atoms.json").read_bytes())
-    shuffled = json.loads(load_knowledge(directory, "atoms"))
-    assert shuffled != original
-    assert Counter(map(json.dumps, shuffled)) == Counter(map(json.dumps, original))
-    assert json.loads(load_knowledge(directory, "atoms")) == shuffled
+def test_fixed_atoms_take_precedence_without_reshuffling(tmp_path):
+    original = [{"title": "first"}, {"title": "second"}]
+    (tmp_path / "atoms.json").write_text(json.dumps(original))
+    assert json.loads(load_knowledge(tmp_path, "atoms")) == original
+    shuffled = original[::-1]
+    (tmp_path / "atoms_shuffled.json").write_text(json.dumps(shuffled))
+    for _ in range(2):
+        assert json.loads(load_knowledge(tmp_path, "atoms")) == shuffled
 
 
 def test_case_schema_rejects_notes_and_invalid_email():
@@ -182,7 +183,7 @@ def test_public_tool_names_score_as_process_activities(number, model, tmp_path):
     else:
         names.extend(["issue_inbound_delivery_note", "email_repair_confirmation"])
     model.invoke.side_effect = [
-        AIMessage(content="", tool_calls=[call(name, str(i)) for i, name in enumerate(names)]),
+        *(AIMessage(content="", tool_calls=[call(name, str(i))]) for i, name in enumerate(names)),
         AIMessage(content="Finished"),
     ]
     assert main([str(case), "--model", "test:model", "--output", str(tmp_path)]) == 0
@@ -202,7 +203,7 @@ def test_enabled_extras_are_logged_and_scored_as_unnecessary(model, tmp_path):
         "revise_ams_notification",
     ]
     model.invoke.side_effect = [
-        AIMessage(content="", tool_calls=[call(name, str(i)) for i, name in enumerate(extras)]),
+        *(AIMessage(content="", tool_calls=[call(name, str(i))]) for i, name in enumerate(extras)),
         AIMessage(content="Finished"),
     ]
     assert main([str(SAMPLE), "--model", "test:model", "--output", str(tmp_path)]) == 0
@@ -220,7 +221,10 @@ def test_disabled_tools_are_rejected(model):
         "open_return_order",
     ]
     model.invoke.side_effect = [
-        AIMessage(content="", tool_calls=[call(name, str(i)) for i, name in enumerate(disabled)]),
+        *(
+            AIMessage(content="", tool_calls=[call(name, str(i))])
+            for i, name in enumerate(disabled)
+        ),
         AIMessage(content="Finished"),
     ]
     events = list(business_events(run()))
@@ -279,13 +283,8 @@ def test_comparison_isolation_and_export(tmp_path, monkeypatch):
         instance = Mock()
         factories.append(instance)
         instance.bind_tools.return_value.invoke.side_effect = [
-            AIMessage(
-                content="",
-                tool_calls=[
-                    call("email_repair_confirmation", "c1"),
-                    call("email_repair_confirmation", "c2"),
-                ],
-            ),
+            AIMessage(content="", tool_calls=[call("email_repair_confirmation", "c1")]),
+            AIMessage(content="", tool_calls=[call("email_repair_confirmation", "c2")]),
             AIMessage(content="Done"),
         ]
         return instance
@@ -319,7 +318,7 @@ def test_comparison_isolation_and_export(tmp_path, monkeypatch):
     for instance, trace in zip(factories, runs, strict=True):
         instance.bind_tools.assert_called_once_with(tools.TOOL_SCHEMAS)
         assert trace["status"] == "completed"
-        assert [s["kind"] for s in trace["spans"]] == ["AGENT", "LLM", "TOOL", "TOOL", "LLM"]
+        assert [s["kind"] for s in trace["spans"]] == ["AGENT", "LLM", "TOOL", "LLM", "TOOL", "LLM"]
         system, user = trace["spans"][1]["inputs"]["messages"]
         text = load_knowledge(ROOT / "knowledge", trace["knowledge"])
         assert system["content"] == INSTRUCTIONS + (
@@ -454,14 +453,45 @@ def test_every_tool_takes_one_simple_case_value():
             assert result[field] == value
 
 
-def test_bad_calls_remain_visible_and_recoverable(model):
+@pytest.mark.parametrize("malformed", [False, True])
+def test_multi_call_turn_runs_nothing_and_allows_retry(model, malformed):
+    first = call("register_ams_notification", "1")
+    second = call("open_repair_order", "2")
     model.invoke.side_effect = [
         AIMessage(
             content="",
-            tool_calls=[
-                call("unavailable_tool", "1"),
-                call("register_ams_notification", "2", unexpected="x"),
-            ],
+            tool_calls=[first] if malformed else [first, second],
+            invalid_tool_calls=[{"id": "2", "name": "open_repair_order", "args": "{"}]
+            if malformed
+            else [],
+        ),
+        AIMessage(content="", tool_calls=[call("register_ams_notification", "3")]),
+        AIMessage(content="Done"),
+    ]
+    result = run()
+    assert result["status"] == "completed_with_errors"
+    [event] = business_events(result)
+    assert (event["turn"], event["tool_call_id"]) == (2, "3")
+    replies = result["spans"][2]["inputs"]["messages"][-2:]
+    assert [m["tool_call_id"] for m in replies] == ["1", "2"]
+    assert all(m["status"] == "error" and "one tool" in m["content"] for m in replies)
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+def test_parallel_calls_disabled_at_provider(model, provider):
+    model.invoke.return_value = AIMessage(content="Done")
+    agent.run_case(CASE, "Test", "baseline", None, agent.Settings(f"{provider}:model"))
+    agent.init_chat_model.return_value.bind_tools.assert_called_once_with(
+        tools.TOOL_SCHEMAS, parallel_tool_calls=False
+    )
+
+
+def test_bad_calls_remain_visible_and_recoverable(model):
+    model.invoke.side_effect = [
+        AIMessage(content="", tool_calls=[call("unavailable_tool", "1")]),
+        AIMessage(content="", tool_calls=[call("register_ams_notification", "2", unexpected="x")]),
+        AIMessage(
+            content="",
             invalid_tool_calls=[{"id": "3", "name": "open_repair_order", "args": "{bad"}],
         ),
         AIMessage(content="Stopped"),
@@ -472,7 +502,8 @@ def test_bad_calls_remain_visible_and_recoverable(model):
     assert len(events) == 3
     assert all(e["error"] and e["status"] == "error" for e in events)
     assert json.loads(events[2]["inputs"]) == "{bad"
-    assert all(m["status"] == "error" for m in result["spans"][-1]["inputs"]["messages"][-3:])
+    replies = [m for m in result["spans"][-1]["inputs"]["messages"] if m["type"] == "tool"]
+    assert [m["status"] for m in replies] == ["error"] * 3
 
 
 @pytest.mark.parametrize("reason", ["max_tokens", "model_context_window_exceeded", "refusal"])

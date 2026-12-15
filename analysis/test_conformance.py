@@ -49,7 +49,7 @@ def test_workbook_results(tmp_path, logs):
     assert len(results) == 16
     assert len(counts) == 36
     assert len(matrix) == 12  # Nine checks and three section headings.
-    assert list(matrix[0]) == list(cf.TEMPLATE[0])
+    assert list(matrix[0]) == ["model", "effort", *cf.TEMPLATE[0]]
     expected = {"O1": [1, 2, 4, 4], "O2": [1, 2, 4, 4], "O3": [2, 4, 4, 4]}
     for check in cf.CHECKS:
         rows = [r for r in counts if r["ID"] == check]
@@ -103,3 +103,18 @@ def test_shuffled_events_repetitions_rejections_and_empty_runs(tmp_path, logs):
     write_rows(tmp_path / "runs.csv", [run])
     with pytest.raises(ValueError, match="counts disagree"):
         cf.evaluate(tmp_path)
+
+
+def test_summary_separates_model_and_effort(logs):
+    rows = cf.evaluate(logs)
+    low = dict(rows[0], effort="low", O1=0)
+    high = dict(low, effort="high", O1=1)
+    other = dict(low, model="other", O1=1)
+    matrix, counts = cf.summarize([low, high, other])
+    assert len(matrix) == 36 and len(counts) == 108
+    rates = {
+        (r["model"], r["effort"]): r["percent"]
+        for r in counts
+        if r["ID"] == "O1" and r["knowledge"] == "baseline"
+    }
+    assert rates == {("test", "low"): 0, ("test", "high"): 100, ("other", "low"): 100}

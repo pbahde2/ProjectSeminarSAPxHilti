@@ -20,6 +20,8 @@ RUN_KEYS = (
     "repetition",
     "model",
 )
+# Earlier event logs lack effort, so keep the original file identification keys.
+TRACE_KEYS = (*RUN_KEYS, "effort")
 
 
 def _previous_files(directory: Path) -> set[Path]:
@@ -116,7 +118,7 @@ class Trace:
                 mirror.set_inputs(inputs)
                 if kind == "AGENT":
                     self.data["mlflow_trace_id"] = mirror.trace_id
-                    mlflow.update_current_trace(tags={k: str(self.data[k]) for k in RUN_KEYS})
+                    mlflow.update_current_trace(tags={k: str(self.data[k]) for k in TRACE_KEYS})
             entry["started_at"] = _now()
             start = perf_counter()
             try:
@@ -134,7 +136,7 @@ class Trace:
 
 
 EVENT_COLUMNS = [
-    *RUN_KEYS,
+    *TRACE_KEYS,
     "run_status",
     "event_index",
     "activity_id",
@@ -158,7 +160,7 @@ def business_events(run: dict):
     for index, span in enumerate(tools, start=1):
         activity_id = span.get("activity_id", span["name"])
         yield {
-            **{k: run[k] for k in RUN_KEYS},
+            **{k: run[k] for k in TRACE_KEYS},
             "run_status": run["status"],
             "event_index": index,
             "activity_id": activity_id,

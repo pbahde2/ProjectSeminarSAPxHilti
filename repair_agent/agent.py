@@ -69,10 +69,15 @@ def _call_tool(call: dict, turn: int, trace: Trace) -> ToolMessage:
 
 def _execute(settings: Settings, initial: list[dict], trace: Trace) -> str:
     options = {} if settings.temperature is None else {"temperature": settings.temperature}
-    if settings.effort:
+    if settings.effort == "disabled":
+        options["thinking"] = {"type": "disabled"}
+    elif settings.effort:
         options["output_config"] = {"effort": settings.effort}
+    binding = {}
+    if settings.model.startswith(("anthropic:", "openai:")):
+        binding["parallel_tool_calls"] = False
     with _protect_provider_errors():
-        model = init_chat_model(settings.model, **options).bind_tools(TOOL_SCHEMAS)
+        model = init_chat_model(settings.model, **options).bind_tools(TOOL_SCHEMAS, **binding)
     history = convert_to_messages(initial)
     for turn in range(1, settings.max_turns + 1):
         inputs = {"messages": [m.model_dump(mode="json") for m in history]}
@@ -96,8 +101,20 @@ def _execute(settings: Settings, initial: list[dict], trace: Trace) -> str:
         if not calls:
             return reply.text
         history.append(reply)
-        for call in calls:
-            history.append(_call_tool(call, turn, trace))
+        if len(calls) > 1:
+            # Answer every call ID so the provider can accept a corrected next turn.
+            error = "No tools ran. Request at most one tool per turn."
+            span["rejection"] = error
+            for call in calls:
+                history.append(
+                    ToolMessage(
+                        content=json.dumps({"error": error}),
+                        tool_call_id=call.get("id") or uuid4().hex,
+                        status="error",
+                    )
+                )
+            continue
+        history.append(_call_tool(calls[0], turn, trace))
     raise TurnLimit(f"Reached {settings.max_turns} model turns")
 
 
@@ -138,6 +155,6 @@ def run_case(
         run["status"] = "turn_limit" if isinstance(exc, TurnLimit) else "failed"
         run["error"] = f"{type(exc).__name__}: {exc}"
     else:
-        errors = any(s["status"] == "error" for s in run["spans"])
+        errors = any(s["status"] == "error" or "rejection" in s for s in run["spans"])
         run["status"] = "completed_with_errors" if errors else "completed"
     return run
