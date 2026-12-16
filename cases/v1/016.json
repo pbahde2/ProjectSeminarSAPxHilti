@@ -1,0 +1,8 @@
+{
+  "case_id": "REPAIR-016",
+  "item": "fan module",
+  "fault": "bearing noise",
+  "email": "werkstatt@example.org",
+  "packaging": "none",
+  "order_type": "component"
+}

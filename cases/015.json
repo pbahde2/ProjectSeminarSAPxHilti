@@ -1,8 +1,18 @@
 {
   "case_id": "REPAIR-015",
-  "item": "air cleaner",
-  "fault": "airflow reduced",
-  "email": "service@example.org",
+  "customer": {
+    "customer_number": "C-100803",
+    "name": "Service Becker OHG",
+    "email": "service@example.org",
+    "ship_to": "Bahnhofstr. 21, 50667 Koeln"
+  },
   "packaging": "large_box",
-  "order_type": "standard"
+  "order_type": "standard",
+  "items": [
+    {
+      "material": "air cleaner",
+      "serial_number": "AC-81277",
+      "fault": "airflow reduced"
+    }
+  ]
 }

@@ -13,3 +13,7 @@ dist/
 runs/
 mlruns/
 mlflow.db*
+
+# Frontend dependencies and build output (npm install && npm run build)
+frontend/node_modules/
+frontend/dist/

@@ -1,8 +1,23 @@
 {
   "case_id": "REPAIR-018",
-  "item": "display module",
-  "fault": "touch unresponsive",
-  "email": "lager@example.org",
+  "customer": {
+    "customer_number": "C-100692",
+    "name": "Lagerlogistik Wolf GmbH",
+    "email": "lager@example.org",
+    "ship_to": "Gewerbepark 7, 90411 Nuernberg"
+  },
   "packaging": "padded_box",
-  "order_type": "component"
+  "order_type": "component",
+  "items": [
+    {
+      "material": "display module",
+      "serial_number": "DM-91403",
+      "fault": "touch unresponsive"
+    },
+    {
+      "material": "scanner sensor unit",
+      "serial_number": "SU-91404",
+      "fault": "no fault reported, part of the set"
+    }
+  ]
 }

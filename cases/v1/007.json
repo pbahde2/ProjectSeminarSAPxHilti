@@ -1,0 +1,8 @@
+{
+  "case_id": "REPAIR-007",
+  "item": "led head",
+  "fault": "output dim",
+  "email": "disposition@example.org",
+  "packaging": "padded_box",
+  "order_type": "component"
+}

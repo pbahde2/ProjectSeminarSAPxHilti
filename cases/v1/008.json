@@ -1,0 +1,8 @@
+{
+  "case_id": "REPAIR-008",
+  "item": "dust extractor",
+  "fault": "low suction",
+  "email": "werkstatt@example.org",
+  "packaging": "large_box",
+  "order_type": "standard"
+}

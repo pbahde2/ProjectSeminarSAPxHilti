@@ -1,8 +1,33 @@
 {
   "case_id": "REPAIR-011",
-  "item": "rotary head",
-  "fault": "speed unstable",
-  "email": "service@example.org",
+  "customer": {
+    "customer_number": "C-100803",
+    "name": "Service Becker OHG",
+    "email": "service@example.org",
+    "ship_to": "Bahnhofstr. 21, 50667 Koeln"
+  },
   "packaging": "padded_box",
-  "order_type": "component"
+  "order_type": "component",
+  "items": [
+    {
+      "material": "rotary head",
+      "serial_number": "RH-74702",
+      "fault": "speed unstable"
+    },
+    {
+      "material": "laser receiver",
+      "serial_number": "LR-74703",
+      "fault": "display blank"
+    },
+    {
+      "material": "tripod adapter",
+      "serial_number": "TA-74704",
+      "fault": "bent thread"
+    },
+    {
+      "material": "remote control",
+      "serial_number": "RC-74705",
+      "fault": "no fault reported, part of the set"
+    }
+  ]
 }

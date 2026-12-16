@@ -1,8 +1,28 @@
 {
   "case_id": "REPAIR-016",
-  "item": "fan module",
-  "fault": "bearing noise",
-  "email": "werkstatt@example.org",
+  "customer": {
+    "customer_number": "C-100231",
+    "name": "Werkstatt Huber GmbH",
+    "email": "werkstatt@example.org",
+    "ship_to": "Industriestr. 12, 86899 Landsberg"
+  },
   "packaging": "none",
-  "order_type": "component"
+  "order_type": "component",
+  "items": [
+    {
+      "material": "fan module",
+      "serial_number": "FM-80544",
+      "fault": "bearing noise"
+    },
+    {
+      "material": "filter cassette",
+      "serial_number": "FC-80545",
+      "fault": "seal damaged"
+    },
+    {
+      "material": "power cord",
+      "serial_number": "PC-80546",
+      "fault": "insulation damaged"
+    }
+  ]
 }

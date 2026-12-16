@@ -1,8 +1,23 @@
 {
   "case_id": "REPAIR-003",
-  "item": "led head",
-  "fault": "flicker",
-  "email": "technik@example.org",
+  "customer": {
+    "customer_number": "C-100577",
+    "name": "Technik Schulz AG",
+    "email": "technik@example.org",
+    "ship_to": "Ringstr. 40, 70173 Stuttgart"
+  },
   "packaging": "none",
-  "order_type": "component"
+  "order_type": "component",
+  "items": [
+    {
+      "material": "led head",
+      "serial_number": "LH-55102",
+      "fault": "flicker"
+    },
+    {
+      "material": "tower light mast",
+      "serial_number": "TM-55103",
+      "fault": "no fault reported, part of the set"
+    }
+  ]
 }

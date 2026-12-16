@@ -1,0 +1,8 @@
+{
+  "case_id": "REPAIR-015",
+  "item": "air cleaner",
+  "fault": "airflow reduced",
+  "email": "service@example.org",
+  "packaging": "large_box",
+  "order_type": "standard"
+}

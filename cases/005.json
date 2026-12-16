@@ -1,8 +1,23 @@
 {
   "case_id": "REPAIR-005",
-  "item": "suction motor",
-  "fault": "no start",
-  "email": "service@example.org",
+  "customer": {
+    "customer_number": "C-100803",
+    "name": "Service Becker OHG",
+    "email": "service@example.org",
+    "ship_to": "Bahnhofstr. 21, 50667 Koeln"
+  },
   "packaging": "none",
-  "order_type": "component"
+  "order_type": "component",
+  "items": [
+    {
+      "material": "suction motor",
+      "serial_number": "SM-62011",
+      "fault": "no start"
+    },
+    {
+      "material": "control board",
+      "serial_number": "CB-62012",
+      "fault": "burnt connector"
+    }
+  ]
 }

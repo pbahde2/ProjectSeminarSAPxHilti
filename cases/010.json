@@ -1,8 +1,23 @@
 {
   "case_id": "REPAIR-010",
-  "item": "rotary head",
-  "fault": "rotation stall",
-  "email": "technik@example.org",
+  "customer": {
+    "customer_number": "C-100577",
+    "name": "Technik Schulz AG",
+    "email": "technik@example.org",
+    "ship_to": "Ringstr. 40, 70173 Stuttgart"
+  },
   "packaging": "none",
-  "order_type": "component"
+  "order_type": "component",
+  "items": [
+    {
+      "material": "rotary head",
+      "serial_number": "RH-74450",
+      "fault": "rotation stall"
+    },
+    {
+      "material": "laser receiver",
+      "serial_number": "LR-74451",
+      "fault": "no signal"
+    }
+  ]
 }

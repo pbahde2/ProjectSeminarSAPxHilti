@@ -1,8 +1,18 @@
 {
   "case_id": "REPAIR-006",
-  "item": "tower light",
-  "fault": "mast jammed",
-  "email": "lager@example.org",
+  "customer": {
+    "customer_number": "C-100692",
+    "name": "Lagerlogistik Wolf GmbH",
+    "email": "lager@example.org",
+    "ship_to": "Gewerbepark 7, 90411 Nuernberg"
+  },
   "packaging": "none",
-  "order_type": "standard"
+  "order_type": "standard",
+  "items": [
+    {
+      "material": "tower light",
+      "serial_number": "TL-21455",
+      "fault": "mast jammed"
+    }
+  ]
 }

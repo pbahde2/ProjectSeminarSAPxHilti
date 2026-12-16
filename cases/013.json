@@ -1,8 +1,23 @@
 {
   "case_id": "REPAIR-013",
-  "item": "fan module",
-  "fault": "vibration",
-  "email": "technik@example.org",
+  "customer": {
+    "customer_number": "C-100577",
+    "name": "Technik Schulz AG",
+    "email": "technik@example.org",
+    "ship_to": "Ringstr. 40, 70173 Stuttgart"
+  },
   "packaging": "large_box",
-  "order_type": "component"
+  "order_type": "component",
+  "items": [
+    {
+      "material": "fan module",
+      "serial_number": "FM-80310",
+      "fault": "vibration"
+    },
+    {
+      "material": "air cleaner housing",
+      "serial_number": "AH-80311",
+      "fault": "broken hinge"
+    }
+  ]
 }

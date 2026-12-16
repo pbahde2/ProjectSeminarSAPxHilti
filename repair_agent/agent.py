@@ -10,6 +10,7 @@ from langchain.chat_models import init_chat_model
 from langchain_core.messages import ToolMessage, convert_to_messages
 
 from .inputs import Case, build_messages
+from .scripted import ScriptedChatModel, is_scripted
 from .tools import TOOL_SCHEMAS, TOOLS, mock_session
 from .tracing import Trace
 
@@ -77,7 +78,12 @@ def _execute(settings: Settings, initial: list[dict], trace: Trace) -> str:
     if settings.model.startswith(("anthropic:", "openai:")):
         binding["parallel_tool_calls"] = False
     with _protect_provider_errors():
-        model = init_chat_model(settings.model, **options).bind_tools(TOOL_SCHEMAS, **binding)
+        if is_scripted(settings.model):
+            meta = trace.data
+            salt = f"{meta.get('case_id')}|{meta.get('knowledge')}|{meta.get('repetition')}"
+            model = ScriptedChatModel.from_name(settings.model, salt)
+        else:
+            model = init_chat_model(settings.model, **options).bind_tools(TOOL_SCHEMAS, **binding)
     history = convert_to_messages(initial)
     for turn in range(1, settings.max_turns + 1):
         inputs = {"messages": [m.model_dump(mode="json") for m in history]}
@@ -85,6 +91,11 @@ def _execute(settings: Settings, initial: list[dict], trace: Trace) -> str:
             with _protect_provider_errors():
                 reply = model.invoke(history)
             span["outputs"] = reply.model_dump(mode="json")
+            if reply.usage_metadata:
+                span["usage"] = dict(reply.usage_metadata)
+            span["tool_calls"] = [
+                c.get("name") for c in reply.tool_calls + reply.invalid_tool_calls
+            ]
             reason = reply.response_metadata.get("finish_reason") or reply.response_metadata.get(
                 "stop_reason"
             )
@@ -126,26 +137,29 @@ def run_case(
     settings: Settings,
     repetition: int = 1,
     use_mlflow: bool = False,
+    instructions: str = "",
+    experiment_id: str | None = None,
+    listener=None,
 ) -> dict:
-    """Start a fresh conversation. Preserve traces even on initialization or model failure."""
+    """Start a fresh conversation and mock system. Preserve traces even on failure."""
     trace = Trace(
         {
-            "case_id": case.case_id,
-            "packaging": case.packaging,
-            "order_type": case.order_type,
-            "packaging_required": case.packaging != "none",
-            "component_order": case.order_type == "component",
+            "experiment_id": experiment_id,
+            **case.attributes(),
             "knowledge": configuration,
             "repetition": repetition,
+            "synthetic": is_scripted(settings.model),
             **asdict(settings),
         },
         use_mlflow,
+        listener,
     )
     run = trace.data
-    messages = build_messages(case, task, knowledge)
+    messages = build_messages(case, task, knowledge, instructions)
+    system = None
     try:
         with (
-            mock_session(),
+            mock_session() as system,
             trace.span(
                 "AGENT", "repair_agent", {"messages": messages, "tools": TOOL_SCHEMAS}
             ) as root,
@@ -157,4 +171,6 @@ def run_case(
     else:
         errors = any(s["status"] == "error" or "rejection" in s for s in run["spans"])
         run["status"] = "completed_with_errors" if errors else "completed"
+    # Document register of the simulated system, for the Mock S/4HANA view.
+    run["documents"] = system.documents if system is not None else []
     return run

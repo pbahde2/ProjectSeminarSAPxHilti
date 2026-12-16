@@ -1,8 +1,28 @@
 {
   "case_id": "REPAIR-004",
-  "item": "suction motor",
-  "fault": "bearing noise",
-  "email": "lager@example.org",
+  "customer": {
+    "customer_number": "C-100692",
+    "name": "Lagerlogistik Wolf GmbH",
+    "email": "lager@example.org",
+    "ship_to": "Gewerbepark 7, 90411 Nuernberg"
+  },
   "packaging": "standard_box",
-  "order_type": "component"
+  "order_type": "component",
+  "items": [
+    {
+      "material": "suction motor",
+      "serial_number": "SM-61840",
+      "fault": "bearing noise"
+    },
+    {
+      "material": "filter housing",
+      "serial_number": "FH-61841",
+      "fault": "cracked latch"
+    },
+    {
+      "material": "hose set",
+      "serial_number": "HS-61842",
+      "fault": "no fault reported, part of the set"
+    }
+  ]
 }

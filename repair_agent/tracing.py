@@ -1,107 +1,86 @@
-"""One local trace per execution, with optional mirroring to MLflow."""
+"""Traces per execution, experiment directories and business event logs.
+
+Every invocation of the runner creates its own experiment directory, so earlier experiments
+stay available for comparison (one "dataset" per experiment in the UI):
+
+    runs/<experiment_id>/
+        experiment.json   settings, prompts, cases and progress
+        runs.csv          one row per execution
+        events.csv        one row per tool attempt (business event log)
+        traces/<run_id>.json   full span trace: agent, LLM turns and tool calls
+
+Rows are appended after each execution, so an interrupted experiment keeps its finished runs.
+"""
 
 import csv
 import json
 import re
-import sqlite3
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from time import perf_counter
 from uuid import uuid4
 
-RUN_KEYS = (
-    "run_id",
+from .bpmn import activity_label
+
+CASE_KEYS = (
     "case_id",
-    "component_order",
+    "packaging",
+    "order_type",
+    "item_count",
     "packaging_required",
-    "knowledge",
-    "repetition",
-    "model",
+    "component_order",
 )
-# Earlier event logs lack effort, so keep the original file identification keys.
-TRACE_KEYS = (*RUN_KEYS, "effort")
+RUN_KEYS = ("experiment_id", "run_id", *CASE_KEYS, "knowledge", "repetition", "model", "effort")
+
+EVENT_COLUMNS = [
+    *RUN_KEYS,
+    "run_status",
+    "event_index",
+    "activity_id",
+    "activity",
+    "started_at",
+    "finished_at",
+    "duration_ms",
+    "status",
+    "turn",
+    "tool_call_id",
+    "tool",
+    "inputs",
+    "outputs",
+    "error",
+]
+RUN_COLUMNS = [
+    *RUN_KEYS,
+    "temperature",
+    "max_turns",
+    "status",
+    "started_at",
+    "finished_at",
+    "duration_ms",
+    "llm_turns",
+    "input_tokens",
+    "output_tokens",
+    "tool_attempts",
+    "tool_errors",
+    "rejected_turns",
+    "activity_sequence",
+    "tool_sequence",
+    "error",
+]
 
 
-def _previous_files(directory: Path) -> set[Path]:
-    """Only replace this runner's logs, even if --output is a shared directory."""
-    roster = directory / "runs.csv"
-    events = directory / "events.csv"
-    database = directory / "mlflow.db"
-    files = set()
-    for path, required in ((roster, "tool_sequence"), (events, "event_index")):
-        if not path.exists():
-            continue
-        with path.open(encoding="utf-8", newline="") as stream:
-            reader = csv.DictReader(stream)
-            if not {*RUN_KEYS, required}.issubset(reader.fieldnames or ()):
-                raise ValueError(f"Refusing to overwrite an unrelated file: {path}")
-            files.add(path)
-            if path == roster:
-                for row in reader:
-                    run_id = row["run_id"]
-                    if not re.fullmatch(r"[0-9a-f]{32}", run_id or ""):
-                        raise ValueError(f"Invalid run ID in {roster}")
-                    files.add(directory / f"{run_id}.json")
-    if database.exists():
-        if database.is_symlink() or not any(
-            path.suffix == ".json"
-            and path.is_file()
-            and "mlflow_trace_id" in json.loads(path.read_bytes())
-            for path in files
-        ):
-            raise ValueError(f"Refusing to overwrite an unrelated database: {database}")
-        files.add(database)
-    return files
-
-
-@contextmanager
-def experiment_output(directory: Path, use_mlflow: bool):
-    """Publish one complete invocation, preserving the previous logs on interruption."""
-    directory.mkdir(parents=True, exist_ok=True)
-    previous = _previous_files(directory)
-    with TemporaryDirectory(dir=directory, prefix=".pending-") as temp:
-        pending = Path(temp)
-        if use_mlflow:
-            import mlflow
-
-            mlflow.set_tracking_uri(f"sqlite:///{pending.resolve() / 'mlflow.db'}")
-            mlflow.set_experiment("repair-orders")
-        try:
-            yield pending
-        finally:
-            if use_mlflow:
-                mlflow.flush_trace_async_logging()
-                mlflow.set_tracking_uri(f"sqlite:///{directory.resolve() / 'mlflow.db'}")
-
-        if use_mlflow:
-            # Keep the database file in place for readers with an open SQLite connection.
-            database = directory / "mlflow.db"
-            with (
-                closing(sqlite3.connect(pending / "mlflow.db")) as source,
-                closing(sqlite3.connect(database)) as destination,
-            ):
-                source.backup(destination)
-            previous.discard(database)
-        for path in pending.iterdir():
-            if path.name == "mlflow.db":
-                continue
-            target = directory / path.name
-            path.replace(target)
-            previous.discard(target)
-        for path in previous:
-            path.unlink(missing_ok=True)
-
-
-def _now() -> str:
+def now() -> str:
     return datetime.now(UTC).isoformat(timespec="microseconds")
 
 
 class Trace:
-    def __init__(self, metadata: dict, use_mlflow: bool = False):
+    """Span recorder for one execution. ``listener`` receives every finished span (live UI)."""
+
+    def __init__(self, metadata: dict, use_mlflow: bool = False, listener=None):
         self.data = {"run_id": uuid4().hex, **metadata, "spans": []}
         self.use_mlflow = use_mlflow
+        self.listener = listener
 
     @contextmanager
     def span(self, kind: str, name: str, inputs: dict | str | None, **attributes):
@@ -118,8 +97,10 @@ class Trace:
                 mirror.set_inputs(inputs)
                 if kind == "AGENT":
                     self.data["mlflow_trace_id"] = mirror.trace_id
-                    mlflow.update_current_trace(tags={k: str(self.data[k]) for k in TRACE_KEYS})
-            entry["started_at"] = _now()
+                    mlflow.update_current_trace(
+                        tags={k: str(self.data.get(k)) for k in RUN_KEYS if k in self.data}
+                    )
+            entry["started_at"] = now()
             start = perf_counter()
             try:
                 yield entry
@@ -130,28 +111,11 @@ class Trace:
                 raise
             finally:
                 entry["duration_ms"] = round((perf_counter() - start) * 1000, 4)
-                entry["finished_at"] = _now()
+                entry["finished_at"] = now()
                 if mirror is not None and "outputs" in entry:
                     mirror.set_outputs(entry["outputs"])
-
-
-EVENT_COLUMNS = [
-    *TRACE_KEYS,
-    "run_status",
-    "event_index",
-    "activity_id",
-    "activity",
-    "started_at",
-    "finished_at",
-    "duration_ms",
-    "status",
-    "turn",
-    "tool_call_id",
-    "tool",
-    "inputs",
-    "outputs",
-    "error",
-]
+                if self.listener is not None and kind != "AGENT":
+                    self.listener(self.data, entry)
 
 
 def business_events(run: dict):
@@ -160,13 +124,13 @@ def business_events(run: dict):
     for index, span in enumerate(tools, start=1):
         activity_id = span.get("activity_id", span["name"])
         yield {
-            **{k: run[k] for k in TRACE_KEYS},
+            **{k: run.get(k) for k in RUN_KEYS},
             "run_status": run["status"],
             "event_index": index,
             "activity_id": activity_id,
-            "activity": activity_id.replace("_", " ").title().replace("Ams", "AMS"),
+            "activity": activity_label(activity_id),
             **{
-                k: span[k]
+                k: span.get(k)
                 for k in (
                     "started_at",
                     "finished_at",
@@ -183,37 +147,110 @@ def business_events(run: dict):
         }
 
 
+def run_summary(run: dict, events: list[dict]) -> dict:
+    llm = [s for s in run["spans"] if s["kind"] == "LLM"]
+    usage = [s.get("usage") or {} for s in llm]
+    root = run["spans"][0] if run["spans"] else {}
+    ok = [e for e in events if e["status"] == "ok"]
+    return {
+        **{k: run.get(k) for k in RUN_KEYS},
+        "temperature": run.get("temperature"),
+        "max_turns": run.get("max_turns"),
+        "status": run["status"],
+        "started_at": root.get("started_at"),
+        "finished_at": root.get("finished_at"),
+        "duration_ms": root.get("duration_ms"),
+        "llm_turns": len(llm),
+        "input_tokens": sum(u.get("input_tokens", 0) for u in usage),
+        "output_tokens": sum(u.get("output_tokens", 0) for u in usage),
+        "tool_attempts": len(events),
+        "tool_errors": len(events) - len(ok),
+        "rejected_turns": sum("rejection" in s for s in llm),
+        "activity_sequence": json.dumps([e["activity_id"] for e in ok]),
+        "tool_sequence": json.dumps([e["tool"] for e in ok]),
+        "error": run.get("error", ""),
+    }
+
+
 def _append_csv(path: Path, columns: list[str], rows: list[dict]) -> None:
     with path.open("a", encoding="utf-8", newline="") as stream:
-        writer = csv.DictWriter(stream, fieldnames=columns)
+        writer = csv.DictWriter(stream, fieldnames=columns, extrasaction="ignore")
         if stream.tell() == 0:
             writer.writeheader()
         writer.writerows(rows)
 
 
-def save_run(directory: Path, run: dict) -> None:
-    path = directory / f"{run['run_id']}.json"
-    path.write_text(json.dumps(run, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    events = list(business_events(run))
-    _append_csv(directory / "events.csv", EVENT_COLUMNS, events)
-    # Keep runs with zero activities in the experiment denominator.
-    summary = {
-        **{
-            k: run[k]
-            for k in (
-                *RUN_KEYS,
-                "packaging",
-                "order_type",
-                "effort",
-                "temperature",
-                "max_turns",
-                "status",
-            )
-        },
-        "duration_ms": run["spans"][0].get("duration_ms"),
-        "tool_attempts": len(events),
-        "tool_errors": sum(e["status"] == "error" for e in events),
-        "tool_sequence": json.dumps([e["tool"] for e in events if e["status"] == "ok"]),
-        "error": run.get("error", ""),
-    }
-    _append_csv(directory / "runs.csv", list(summary), [summary])
+def _slug(text: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_-]+", "-", text).strip("-")[:40]
+
+
+class Experiment:
+    """One experiment directory. Create with :meth:`create`, then call :meth:`save_run`."""
+
+    def __init__(self, directory: Path):
+        self.directory = Path(directory)
+        self.id = self.directory.name
+
+    @classmethod
+    def create(cls, root: Path, meta: dict, name: str | None = None) -> "Experiment":
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        suffix = f"-{_slug(name)}" if name else ""
+        directory = Path(root) / f"{stamp}{suffix}"
+        while directory.exists():
+            directory = directory.with_name(directory.name + "x")
+        (directory / "traces").mkdir(parents=True)
+        experiment = cls(directory)
+        experiment.write_meta(
+            {
+                "experiment_id": experiment.id,
+                "name": name or experiment.id,
+                "schema": "v2",
+                "created_at": now(),
+                "status": "running",
+                "runs_finished": 0,
+                **meta,
+            }
+        )
+        return experiment
+
+    @property
+    def meta_path(self) -> Path:
+        return self.directory / "experiment.json"
+
+    def read_meta(self) -> dict:
+        return json.loads(self.meta_path.read_text(encoding="utf-8"))
+
+    def write_meta(self, meta: dict) -> None:
+        temporary = self.meta_path.with_suffix(".tmp")
+        temporary.write_text(
+            json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        temporary.replace(self.meta_path)
+
+    def save_run(self, run: dict) -> dict:
+        path = self.directory / "traces" / f"{run['run_id']}.json"
+        path.write_text(json.dumps(run, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        events = list(business_events(run))
+        _append_csv(self.directory / "events.csv", EVENT_COLUMNS, events)
+        summary = run_summary(run, events)
+        # Keep runs with zero activities in the experiment denominator.
+        _append_csv(self.directory / "runs.csv", RUN_COLUMNS, [summary])
+        meta = self.read_meta()
+        meta["runs_finished"] = meta.get("runs_finished", 0) + 1
+        self.write_meta(meta)
+        return summary
+
+    def finish(self, status: str = "finished") -> None:
+        meta = self.read_meta()
+        meta["status"] = status
+        meta["finished_at"] = now()
+        self.write_meta(meta)
+
+
+def configure_mlflow(root: Path) -> None:
+    """Local SQLite tracking store shared by all experiments in ``root``."""
+    import mlflow
+
+    Path(root).mkdir(parents=True, exist_ok=True)
+    mlflow.set_tracking_uri(f"sqlite:///{(Path(root).resolve() / 'mlflow.db').as_posix()}")
+    mlflow.set_experiment("repair-orders")

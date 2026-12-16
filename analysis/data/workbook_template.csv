@@ -11,3 +11,7 @@ P2,Correct gateway decision (negative case),A packaging order is not created if 
 Component Order Gateway,,,,,,
 C1,Correct delivery note selection,Only the applicable delivery note variant (standard or consolidated) is created.,,,,
 C2,Correct confirmation selection,Only the applicable repair order confirmation variant (standard or consolidated) is sent.,,,,
+Data Flow (v2 logs only),,,,,,
+D1,Valid document references,Every referenced document number was returned earlier in the run by an activity creating that document type.,,,,
+D2,Case-consistent parameter values,"Customer number, email, packaging, delivery address and serial numbers match the case.",,,,
+D3,Complete item coverage,The repair order covers all items and the inbound delivery documents cover every item exactly once.,,,,

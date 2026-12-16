@@ -47,12 +47,16 @@ def logs(tmp_path):
 def test_workbook_results(tmp_path, logs):
     results, matrix, counts = cf.export(logs, tmp_path)
     assert len(results) == 16
-    assert len(counts) == 36
-    assert len(matrix) == 12  # Nine checks and three section headings.
+    assert len(counts) == 48  # Twelve checks for four configurations.
+    assert len(matrix) == 16  # Twelve checks and four section headings.
     assert list(matrix[0]) == ["model", "effort", *cf.TEMPLATE[0]]
     expected = {"O1": [1, 2, 4, 4], "O2": [1, 2, 4, 4], "O3": [2, 4, 4, 4]}
     for check in cf.CHECKS:
         rows = [r for r in counts if r["ID"] == check]
+        if check.startswith("D"):
+            # Data-flow checks need tool inputs and case data, which these logs lack.
+            assert [r["applicable"] for r in rows] == [0] * 4
+            continue
         n = 2 if check in ("P1", "P2") else 4
         assert [r["applicable"] for r in rows] == [n] * 4
         assert [r["passed"] for r in rows] == expected.get(check, [n] * 4)
@@ -111,7 +115,7 @@ def test_summary_separates_model_and_effort(logs):
     high = dict(low, effort="high", O1=1)
     other = dict(low, model="other", O1=1)
     matrix, counts = cf.summarize([low, high, other])
-    assert len(matrix) == 36 and len(counts) == 108
+    assert len(matrix) == 48 and len(counts) == 144
     rates = {
         (r["model"], r["effort"]): r["percent"]
         for r in counts
