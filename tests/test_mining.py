@@ -231,7 +231,9 @@ def test_api_runs_a_scripted_experiment_and_never_exposes_keys(monkeypatch, tmp_
     client = testclient.TestClient(api.app)
     config = client.get("/api/config")
     assert config.status_code == 200 and "secret-value-123" not in config.text
-    assert len(client.get("/api/tools").json()) == 10
+    listed = client.get("/api/tools").json()
+    assert len(listed) == 10 and sum(t["core"] for t in listed) == 7
+    assert config.json()["default_tool_set"] == "core"
 
     session = client.post("/api/sap/sessions").json()
     case = client.get("/api/cases").json()[0]
@@ -248,3 +250,58 @@ def test_api_runs_a_scripted_experiment_and_never_exposes_keys(monkeypatch, tmp_
     assert ok["ok"] is True
     bad = client.post(f"/api/sap/sessions/{session['id']}/call", json={"tool": "x", "args": {}})
     assert bad.json()["ok"] is False
+
+
+def test_business_and_abm_agent_logs(synthetic):
+    runs = synthetic.runs
+    business = list(csv.DictReader(io.StringIO(eventlog.business_csv(synthetic, runs))))
+    assert len(business) == sum(len(synthetic.events.get(r["run_id"], [])) for r in runs)
+
+    text = eventlog.abm_csv(synthetic, runs)
+    rows = list(csv.DictReader(io.StringIO(text)))
+    assert list(rows[0]) == eventlog.ABM_COLUMNS
+    for run in runs:
+        own = [row for row in rows if row["case_id"] == run["run_id"]]
+        names = [row["concept:name"] for row in own]
+        assert names[:2] == ["prompt", "agent_start"] and names[-1] == "agent_end"
+        tools = [row for row in own if row["concept:name"] == "tool_call"]
+        assert len(tools) == len(synthetic.events.get(run["run_id"], []))
+        assert all(row["ai:tool_name"] and row["activity"] for row in tools)
+        assert names.count("call_llm") == run["llm_turns"]
+        assert {row["knowledge"] for row in own} == {run["knowledge"]}
+        assert all(int(row["duration"]) >= 0 for row in own if row["duration"])
+
+
+def test_api_replays_a_recorded_run(monkeypatch, synthetic):
+    testclient = pytest.importorskip("fastapi.testclient")
+    from repair_agent import api
+
+    monkeypatch.setattr(mining, "DATASET_ROOTS", [synthetic.path.parent])
+    client = testclient.TestClient(api.app)
+    files = client.get("/api/config").json()["files"]
+    assert files["knowledge"]["baseline"] is None and "\\" not in files["knowledge"]["atoms"]
+
+    preview = client.post("/api/preview", json={"case_id": "REPAIR-001", "knowledge": "atoms"})
+    body = preview.json()
+    assert body["knowledge"] and body["knowledge"] in body["messages"][0]["content"]
+
+    run = next(r for r in synthetic.runs if r["knowledge"] == "atoms")
+    rows = client.post(
+        f"/api/datasets/{synthetic.id}/runs", json={"filters": {"run_id": [run["run_id"]]}}
+    ).json()
+    assert [r["run_id"] for r in rows] == [run["run_id"]] and "tool_attempts" in rows[0]
+
+    detail = client.get(f"/api/datasets/{synthetic.id}/runs/{run['run_id']}").json()
+    assert detail["messages"] and detail["documents"]
+    llm = [s for s in detail["steps"] if s["span"] == "LLM"]
+    tool = [s for s in detail["steps"] if s["span"] == "TOOL"]
+    assert len(llm) == run["llm_turns"] and all(s["activity"] for s in tool)
+    assert [c["name"] for s in llm for c in s["calls"]] == [s["name"] for s in tool]
+
+    export = client.get(
+        f"/api/datasets/{synthetic.id}/export/abm",
+        params={"filters": json.dumps({"run_id": [run["run_id"]]})},
+    )
+    assert run["run_id"][:8] in export.headers["content-disposition"]
+    exported = list(csv.DictReader(io.StringIO(export.text)))
+    assert {row["case_id"] for row in exported} == {run["run_id"]}

@@ -34,8 +34,8 @@ from .inputs import (
     read_prompt,
 )
 from .scripted import is_scripted
-from .tools import TOOL_RETURNS, TOOL_SCHEMAS, TOOLS, MockSystem
-from .tracing import Experiment
+from .tools import DEFAULT_TOOL_SET, TOOL_RETURNS, TOOL_SETS, TOOLS, MockSystem, tool_schemas
+from .tracing import Experiment, llm_reply
 
 CASES_DIR = ROOT / "cases"
 KNOWLEDGE_DIR = ROOT / "knowledge"
@@ -64,9 +64,22 @@ def config():
         "main_knowledge": list(KNOWLEDGE_FILES),
         "models": configured_models(),
         "scripted_models": SCRIPTED,
+        "tool_sets": {name: list(names) for name, names in TOOL_SETS.items()},
+        "default_tool_set": DEFAULT_TOOL_SET,
         "keys": {p: bool(os.getenv(k, "").strip()) for p, k in PROVIDER_KEYS.items()},
         "task": read_prompt(DEFAULT_TASK),
         "instructions": read_prompt(DEFAULT_INSTRUCTIONS),
+        # Where each input of the agent comes from, so the UI can point to the files.
+        "files": {
+            "instructions": DEFAULT_INSTRUCTIONS.relative_to(ROOT).as_posix(),
+            "task": DEFAULT_TASK.relative_to(ROOT).as_posix(),
+            "cases": CASES_DIR.relative_to(ROOT).as_posix(),
+            "tools": "repair_agent/tools.py",
+            "knowledge": {
+                k: ((KNOWLEDGE_DIR / f).relative_to(ROOT).as_posix() if f else None)
+                for k, f in CONFIGURATIONS.items()
+            },
+        },
     }
 
 
@@ -85,8 +98,9 @@ def tools():
             "description": spec["function"]["description"],
             "parameters": spec["function"]["parameters"],
             "returns": TOOL_RETURNS[spec["function"]["name"]],
+            "core": spec["function"]["name"] in TOOL_SETS["core"],
         }
-        for spec in TOOL_SCHEMAS
+        for spec in tool_schemas("extended")
     ]
 
 
@@ -110,7 +124,14 @@ def preview(request: PreviewRequest):
         raise HTTPException(404, "Unknown case or knowledge configuration")
     instructions = read_prompt(DEFAULT_INSTRUCTIONS) if request.instructions else ""
     text = load_knowledge(KNOWLEDGE_DIR, request.knowledge)
-    return {"messages": build_messages(case, read_prompt(DEFAULT_TASK), text, instructions)}
+    task = read_prompt(DEFAULT_TASK)
+    return {
+        "instructions": instructions,
+        "knowledge": text,
+        "task": task,
+        "case": case.model_dump(),
+        "messages": build_messages(case, task, text, instructions),
+    }
 
 
 @app.get("/api/bpmn", response_class=PlainTextResponse)
@@ -185,27 +206,44 @@ class ExperimentRequest(BaseModel):
     temperature: float | None = None
     instructions: bool = True
     name: str | None = None
+    tool_set: str = DEFAULT_TOOL_SET
 
 
-def _run_job(job: Job, cases, models, knowledge, repeat, task, instructions):
+def _step(run_id: str, span: dict) -> dict:
+    """One LLM turn or tool attempt, in the same shape for the live stream and replays."""
+    data = {
+        "run_id": run_id,
+        "span": span["kind"],
+        "name": span["name"],
+        "status": span.get("status"),
+        "duration_ms": span.get("duration_ms"),
+        "started_at": span.get("started_at"),
+        "turn": span.get("turn"),
+    }
+    if span["kind"] == "TOOL":
+        data.update(
+            activity=activity_label(span.get("activity_id", span["name"])),
+            tool_call_id=span.get("tool_call_id"),
+            inputs=span.get("inputs"),
+            outputs=span.get("outputs"),
+            error=span.get("error"),
+        )
+    else:
+        reply = llm_reply(span.get("outputs"))
+        data.update(
+            text=reply["text"],
+            thinking=reply["thinking"],
+            calls=reply["calls"],
+            usage=span.get("usage"),
+            rejection=span.get("rejection"),
+            error=span.get("error"),
+        )
+    return data
+
+
+def _run_job(job: Job, cases, models, knowledge, repeat, task, instructions, tool_set):
     def listener(run, span):
-        data = {
-            "run_id": run["run_id"],
-            "span": span["kind"],
-            "name": span["name"],
-            "status": span.get("status"),
-            "duration_ms": span.get("duration_ms"),
-        }
-        if span["kind"] == "TOOL":
-            data.update(
-                activity=activity_label(span.get("activity_id", span["name"])),
-                inputs=span.get("inputs"),
-                outputs=span.get("outputs"),
-                error=span.get("error"),
-            )
-        else:
-            data.update(tool_calls=span.get("tool_calls"), rejection=span.get("rejection"))
-        job.emit("span", **data)
+        job.emit("span", **_step(run["run_id"], span))
 
     try:
         for case, repetition, settings, (name, text) in product(
@@ -233,15 +271,25 @@ def _run_job(job: Job, cases, models, knowledge, repeat, task, instructions):
                 instructions,
                 job.experiment.id,
                 listener,
+                tool_set,
             )
             summary = job.experiment.save_run(run)
             job.done += 1
+            root = next((s for s in run["spans"] if s["kind"] == "AGENT"), {})
             job.emit(
                 "run_finished",
                 run_id=run["run_id"],
+                case_id=case.case_id,
+                knowledge=name,
+                model=settings.model,
+                repetition=repetition,
                 status=run["status"],
                 error=run.get("error"),
+                answer=(root.get("outputs") or {}).get("answer"),
                 activities=json.loads(summary["activity_sequence"]),
+                tools=json.loads(summary["tool_sequence"]),
+                documents=run.get("documents", []),
+                duration_ms=root.get("duration_ms"),
                 done=job.done,
                 total=job.total,
             )
@@ -259,8 +307,10 @@ def start_experiment(request: ExperimentRequest):
     available = load_cases()
     unknown = [c for c in request.cases if c not in available]
     bad = [k for k in request.knowledge if k not in CONFIGURATIONS]
+    if request.tool_set not in TOOL_SETS:
+        bad.append(request.tool_set)
     if unknown or bad or not request.cases or not request.knowledge:
-        raise HTTPException(400, f"Unknown or empty cases/knowledge: {unknown + bad}")
+        raise HTTPException(400, f"Unknown or empty cases/knowledge/tool set: {unknown + bad}")
     try:
         models = parse_models(request.models, request.temperature, request.max_turns)
     except ValueError as exc:
@@ -285,6 +335,8 @@ def start_experiment(request: ExperimentRequest):
             "case_data": {c.case_id: c.model_dump() for c in selected},
             "knowledge": request.knowledge,
             "models": [{"model": m.model, "effort": m.effort} for m in models],
+            "tool_set": request.tool_set,
+            "tools": list(TOOL_SETS[request.tool_set]),
             "repeat": request.repeat,
             "max_turns": request.max_turns,
             "temperature": request.temperature,
@@ -302,7 +354,16 @@ def start_experiment(request: ExperimentRequest):
     job.emit("job_started", experiment_id=experiment.id, total=total)
     threading.Thread(
         target=_run_job,
-        args=(job, selected, models, knowledge, request.repeat, task, instructions),
+        args=(
+            job,
+            selected,
+            models,
+            knowledge,
+            request.repeat,
+            task,
+            instructions,
+            request.tool_set,
+        ),
         daemon=True,
     ).start()
     return {"job_id": job.id, "experiment_id": experiment.id, "total": total}
@@ -417,9 +478,17 @@ def dataset_run(dataset_id: str, run_id: str):
     run = ds.run(run_id)
     if run is None:
         raise HTTPException(404, "Unknown run")
-    trace = ds.trace(run_id)
+    trace = ds.trace(run_id) or {}
+    spans = trace.get("spans", [])
+    root = next((sp for sp in spans if sp["kind"] == "AGENT"), {})
     return {
         "run": {k: v for k, v in run.items()},
+        "steps": [_step(run_id, sp) for sp in spans if sp["kind"] != "AGENT"],
+        "messages": (root.get("inputs") or {}).get("messages", []),
+        "answer": (root.get("outputs") or {}).get("answer"),
+        "documents": trace.get("documents", []),
+        "mlflow_trace_id": trace.get("mlflow_trace_id"),
+        "error": trace.get("error"),
         "labels": {a: activity_label(a) for a in set(run["expected"]) | set(run["activities"])},
         "events": sorted(ds.events.get(run_id, []), key=lambda e: int(e["event_index"])),
         "trace": trace,
@@ -441,7 +510,15 @@ def dataset_export(
     except ValueError as exc:
         raise HTTPException(400, "filters must be JSON") from exc
     stem = f"{ds.id}-{level}" if kind == "xes" else ds.id
-    if kind == "xes":
+    if len(selected) == 1:
+        stem = f"{stem}-{selected[0]['run_id'][:8]}"
+    if kind == "events":
+        body = eventlog.business_csv(ds, selected)
+        media, name = "text/csv", f"{stem}-events.csv"
+    elif kind == "abm":
+        body = eventlog.abm_csv(ds, selected)
+        media, name = "text/csv", f"{stem}-agent-abm.csv"
+    elif kind == "xes":
         body = eventlog.to_xes(ds, selected, level, include_errors)
         media, name = "application/xml", f"{stem}.xes"
     elif kind == "signavio":

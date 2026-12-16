@@ -11,7 +11,7 @@ import pytest
 from langchain_core.messages import AIMessage
 from pydantic import ValidationError
 
-from repair_agent import agent, mining, tools
+from repair_agent import agent, bpmn, mining, tools
 from repair_agent.__main__ import main
 from repair_agent.inputs import (
     DEFAULT_INSTRUCTIONS,
@@ -20,6 +20,7 @@ from repair_agent.inputs import (
     load_knowledge,
     read_prompt,
 )
+from repair_agent.scripted import DISTRACTORS
 from repair_agent.tracing import business_events
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,14 +69,26 @@ def run(**kwargs):
 # --- Tools ----------------------------------------------------------------------------------
 
 
+def test_tool_sets():
+    core = [spec["function"]["name"] for spec in tools.tool_schemas()]
+    extended = [spec["function"]["name"] for spec in tools.tool_schemas("extended")]
+    assert tools.DEFAULT_TOOL_SET == "core" and len(core) == 7 and len(extended) == 10
+    assert core == sorted(core) and extended == sorted(tools.TOOLS)
+    # The seven tools are exactly the activities of the reference BPMN model.
+    model = bpmn.load(ROOT / "knowledge" / "model.bpmn")
+    activities = {a for path in model.paths for a in path.activities}
+    assert {tools.TOOLS[name].__name__ for name in core} == activities
+    assert {tools.TOOLS[n].__name__ for n in set(extended) - set(core)} == set(DISTRACTORS)
+    with pytest.raises(ValueError, match="Unknown tool set"):
+        tools.tool_schemas("all")
+
+
 def test_tool_documentation_says_what_not_when():
-    names = [spec["function"]["name"] for spec in tools.TOOL_SCHEMAS]
-    assert len(names) == len(tools.TOOLS) == 10
-    assert names == sorted(tools.TOOLS)
+    names = [spec["function"]["name"] for spec in tools.tool_schemas("extended")]
     assert set(names) == set(tools.TOOL_RETURNS)
     # Public names differ from the activity names used for conformance checking.
     assert set(names).isdisjoint(tools.PUBLIC_NAMES)
-    for spec in tools.TOOL_SCHEMAS:
+    for spec in tools.tool_schemas("extended"):
         fn = spec["function"]
         assert fn["description"] == tools.TOOLS[fn["name"]].__doc__
         properties = fn["parameters"]["properties"]
@@ -246,7 +259,7 @@ def test_parallel_calls_disabled_at_provider(model, provider):
     model.invoke.return_value = AIMessage(content="Done")
     agent.run_case(CASE, "Test", "baseline", None, agent.Settings(f"{provider}:model"))
     agent.init_chat_model.return_value.bind_tools.assert_called_once_with(
-        tools.TOOL_SCHEMAS, parallel_tool_calls=False
+        tools.tool_schemas(), parallel_tool_calls=False
     )
 
 
@@ -340,6 +353,35 @@ def test_noisy_model_produces_deviations_reproducibly(tmp_path):
     dataset = mining.load_directory(only_experiment(tmp_path / "a"))
     assert not all(r["conformant"] for r in dataset.runs)
     assert any(r["deviations"] for r in dataset.runs)
+
+
+def test_tool_set_switch(tmp_path):
+    cases = [str(ROOT / f"cases/{i:03d}.json") for i in (1, 2, 3, 4)]
+    args = [*cases, "--model", "scripted:noisy:3", "--repeat", "8"]
+    distractors = {}
+    for tool_set in ("core", "extended"):
+        output = tmp_path / tool_set
+        assert main([*args, "--tools", tool_set, "--output", str(output)]) == 0
+        directory = only_experiment(output)
+        meta = read_json(directory / "experiment.json")
+        assert meta["tool_set"] == tool_set and meta["tools"] == list(tools.TOOL_SETS[tool_set])
+        trace = read_json(next((directory / "traces").glob("*.json")))
+        assert trace["tool_set"] == tool_set
+        offered = {t["function"]["name"] for t in trace["spans"][0]["inputs"]["tools"]}
+        assert offered == set(tools.TOOL_SETS[tool_set])
+        events = read_csv(directory / "events.csv")
+        distractors[tool_set] = {e["activity_id"] for e in events} & set(DISTRACTORS)
+    assert not distractors["core"] and distractors["extended"]
+
+
+def test_tools_outside_the_set_are_unknown(model):
+    model.invoke.side_effect = [
+        AIMessage(content="", tool_calls=[call("revise_ams_notification", "1")]),
+        AIMessage(content="Done"),
+    ]
+    result = run()
+    [tool] = [s for s in result["spans"] if s["kind"] == "TOOL"]
+    assert tool["status"] == "error" and "Unknown tool" in tool["error"]
 
 
 def test_experiments_are_appended_and_never_replace_files(tmp_path):

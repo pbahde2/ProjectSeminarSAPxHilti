@@ -5,6 +5,9 @@
   and end timestamp, event attributes) and a case attribute table, both CSV with the
   timestamp format ``yyyy-MM-dd HH:mm:ss.SSS`` that the Signavio data upload accepts.
   ``run_id`` is the case ID: one agent execution is one process instance.
+* Business event log CSV: the tool attempts as recorded in ``events.csv``.
+* Agent event log CSV following the Agent Behavior Mining (ABM) data model of
+  https://github.com/a-rebmann/ABM: prompt, agent start, every LLM call and tool call, agent end.
 """
 
 import csv
@@ -15,6 +18,7 @@ from xml.sax.saxutils import quoteattr
 
 from .bpmn import activity_label
 from .mining import Dataset, _time, sequences
+from .tracing import EVENT_COLUMNS, llm_reply
 
 CASE_ATTRIBUTES = (
     ("case_id", "Case Template"),
@@ -236,3 +240,180 @@ def conformance_csv(runs: list[dict]) -> str:
             ]
         )
     return buffer.getvalue()
+
+
+def business_csv(dataset: Dataset, runs: list[dict]) -> str:
+    """The recorded tool attempts (business level) of the selected runs."""
+    out = io.StringIO()
+    writer = csv.DictWriter(
+        out, fieldnames=EVENT_COLUMNS, extrasaction="ignore", lineterminator="\n"
+    )
+    writer.writeheader()
+    for run in runs:
+        events = sorted(dataset.events.get(run["run_id"], []), key=lambda e: int(e["event_index"]))
+        writer.writerows(events)
+    return out.getvalue()
+
+
+ABM_COLUMNS = [
+    "case_id",
+    "identity:id",
+    "time:timestamp",
+    "time_finished",
+    "duration",
+    "concept:name",
+    "concept:instance",
+    "org:role",
+    "org:resource",
+    "ai:agent_name",
+    "ai:system",
+    "ai:message",
+    "ai:model",
+    "ai:input_tokens",
+    "ai:response_tokens",
+    "ai:response_message",
+    "ai:response_thought",
+    "ai:tool_id",
+    "ai:tool_name",
+    "ai:tool_arguments",
+    "ai:tool_response",
+    "ai:error",
+    "ai:error_message",
+    "activity",
+    "case_template",
+    "knowledge",
+    "model",
+    "effort",
+    "repetition",
+    "packaging_required",
+    "component_order",
+    "run_status",
+]
+AGENT = "repair_agent"
+
+
+def _abm_time(value: str | None) -> str:
+    moment = _time(value)
+    return (
+        moment.strftime("%Y-%m-%dT%H:%M:%S.") + f"{moment.microsecond // 1000:03d}"
+        if moment
+        else ""
+    )
+
+
+def _text(value) -> str:
+    if value is None or isinstance(value, str):
+        return value or ""
+    return json.dumps(value, ensure_ascii=False)
+
+
+def abm_events(run: dict, trace: dict) -> list[dict]:
+    """Agent-level events of one run in the ABM data model (one case = one run)."""
+    spans = trace.get("spans", [])
+    root = next((s for s in spans if s["kind"] == "AGENT"), None)
+    base = {
+        "case_id": run["run_id"],
+        "case_template": run.get("case_id"),
+        **{k: run.get(k) for k in ("knowledge", "model", "effort", "repetition")},
+        "packaging_required": run.get("packaging_required"),
+        "component_order": run.get("component_order"),
+        "run_status": run.get("status"),
+    }
+    events = []
+
+    def add(index: int, span: dict | None, name: str, instance: str, role: str, **attributes):
+        start = span.get("started_at") if span else None
+        end = span.get("finished_at") if span else start
+        duration = span.get("duration_ms") if span else None
+        events.append(
+            {
+                **base,
+                "identity:id": f"{run['run_id']}-{index:03d}",
+                "time:timestamp": _abm_time(start),
+                "time_finished": _abm_time(end),
+                "duration": int(duration * 1_000_000) if duration is not None else "",
+                "concept:name": name,
+                "concept:instance": instance,
+                "org:role": role,
+                "org:resource": "" if role == "user" else AGENT,
+                "ai:agent_name": "" if role == "user" else AGENT,
+                **attributes,
+            }
+        )
+
+    messages = (root or {}).get("inputs", {}).get("messages", []) if root else []
+    system = next((m["content"] for m in messages if m.get("role") == "system"), "")
+    user = next((m["content"] for m in messages if m.get("role") == "user"), "")
+    prompt = {**root, "finished_at": root.get("started_at"), "duration_ms": 0} if root else None
+    add(0, prompt, "prompt", "User prompt", "user", **{"ai:message": user})
+    add(1, root, "agent_start", f"{AGENT} starts", "agent", **{"ai:system": system})
+    index = 2
+    for span in spans:
+        if span["kind"] == "LLM":
+            reply = llm_reply(span.get("outputs"))
+            usage = span.get("usage") or {}
+            add(
+                index,
+                span,
+                "call_llm",
+                f"{AGENT} calls LLM",
+                "agent",
+                **{
+                    "ai:model": reply["model"] or run.get("model"),
+                    "ai:input_tokens": usage.get("input_tokens", ""),
+                    "ai:response_tokens": usage.get("output_tokens", ""),
+                    "ai:response_message": reply["text"],
+                    "ai:response_thought": reply["thinking"],
+                    "ai:error": span.get("status") == "error" or bool(span.get("rejection")),
+                    "ai:error_message": span.get("error") or span.get("rejection") or "",
+                },
+            )
+        elif span["kind"] == "TOOL":
+            activity = span.get("activity_id", span["name"])
+            add(
+                index,
+                span,
+                "tool_call",
+                f"{AGENT} calls {span['name']}",
+                "agent",
+                **{
+                    "ai:tool_id": span.get("tool_call_id", ""),
+                    "ai:tool_name": span["name"],
+                    "ai:tool_arguments": _text(span.get("inputs")),
+                    "ai:tool_response": _text(span.get("outputs")),
+                    "ai:error": span.get("status") == "error",
+                    "ai:error_message": span.get("error") or "",
+                    "activity": activity_label(activity),
+                },
+            )
+        else:
+            continue
+        index += 1
+    if root is not None:
+        answer = (root.get("outputs") or {}).get("answer", "")
+        end = {**root, "started_at": root.get("finished_at"), "duration_ms": 0}
+        add(
+            index,
+            end,
+            "agent_end",
+            f"{AGENT} finishes",
+            "agent",
+            **{
+                "ai:message": answer,
+                "ai:error": run.get("status") in ("failed", "turn_limit"),
+                "ai:error_message": trace.get("error", ""),
+            },
+        )
+    return events
+
+
+def abm_csv(dataset: Dataset, runs: list[dict]) -> str:
+    """Agent event log in the ABM data model. Runs without a trace file are skipped."""
+    out = io.StringIO()
+    writer = csv.DictWriter(out, fieldnames=ABM_COLUMNS, extrasaction="ignore", lineterminator="\n")
+    writer.writeheader()
+    for run in runs:
+        trace = dataset.trace(run["run_id"])
+        if trace:
+            writer.writerows(abm_events(run, trace))
+    return out.getvalue()

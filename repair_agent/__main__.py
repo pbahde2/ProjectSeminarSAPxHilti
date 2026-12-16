@@ -20,7 +20,7 @@ from .inputs import (
     read_prompt,
 )
 from .scripted import is_scripted
-from .tools import TOOL_RETURNS, TOOL_SCHEMAS
+from .tools import DEFAULT_TOOL_SET, TOOL_RETURNS, TOOL_SETS, tool_schemas
 from .tracing import Experiment, configure_mlflow
 
 PROVIDER_KEYS = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY"}
@@ -91,6 +91,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="provider:model[@effort]. Repeatable. scripted:reference and scripted:noisy "
         "are offline test doubles that produce synthetic runs.",
     )
+    parser.add_argument(
+        "--tools",
+        choices=list(TOOL_SETS),
+        default=DEFAULT_TOOL_SET,
+        help="core: the seven activities of the subprocess (default). extended: plus three "
+        "distractors (update notification, packaging confirmation, outbound delivery note).",
+    )
     parser.add_argument("--temperature", type=float, help="Omit to use the provider default")
     parser.add_argument("--max-turns", type=int, default=20, help="Maximum model calls per run")
     parser.add_argument("--repeat", type=int, default=1, help="Runs per case and configuration")
@@ -149,8 +156,9 @@ def main(argv: list[str] | None = None) -> int:
             "models": [{"model": m.model, "effort": m.effort} for m in models],
             "executions": len(prompts) * len(models) * args.repeat,
             "prompts": prompts,
-            "tools": TOOL_SCHEMAS,
-            "returns": TOOL_RETURNS,
+            "tool_set": args.tools,
+            "tools": tool_schemas(args.tools),
+            "returns": {name: TOOL_RETURNS[name] for name in TOOL_SETS[args.tools]},
         }
         print(json.dumps(preview, indent=2, ensure_ascii=False))
         return 0
@@ -168,6 +176,8 @@ def main(argv: list[str] | None = None) -> int:
             "case_data": {c.case_id: c.model_dump() for c in cases},
             "knowledge": configurations,
             "models": [{"model": m.model, "effort": m.effort} for m in models],
+            "tool_set": args.tools,
+            "tools": list(TOOL_SETS[args.tools]),
             "repeat": args.repeat,
             "max_turns": args.max_turns,
             "temperature": args.temperature,
@@ -196,6 +206,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.mlflow,
                 instructions,
                 experiment.id,
+                tool_set=args.tools,
             )
             experiment.save_run(run)
             print(

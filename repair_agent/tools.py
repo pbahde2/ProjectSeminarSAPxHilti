@@ -358,17 +358,43 @@ TOOLS = {
 }
 PUBLIC_NAMES = {fn.__name__: name for name, fn in TOOLS.items()}
 
-TOOL_SCHEMAS = [
-    {
-        "type": "function",
-        "function": {
-            "name": name,
-            "description": fn.__doc__,
-            "parameters": TypeAdapter(fn).json_schema(),
-        },
-    }
-    for name, fn in sorted(TOOLS.items())
-]
+# The seven activities of the BPMN subprocess (task specification, section 4).
+CORE_TOOLS = (
+    "email_combined_repair_confirmation",
+    "email_repair_confirmation",
+    "issue_combined_inbound_delivery_note",
+    "issue_inbound_delivery_note",
+    "open_repair_order",
+    "order_packaging_material",
+    "register_ams_notification",
+)
+# "extended" adds three plausible activities that are not part of the subprocess
+# (distractors): update notification, packaging confirmation, outbound delivery note.
+TOOL_SETS = {"core": CORE_TOOLS, "extended": tuple(sorted(TOOLS))}
+DEFAULT_TOOL_SET = "core"
+
+
+def toolbox(tool_set: str = DEFAULT_TOOL_SET) -> dict:
+    """The callable tools of one tool set, by public name."""
+    if tool_set not in TOOL_SETS:
+        raise ValueError(f"Unknown tool set {tool_set!r}. Use one of {', '.join(TOOL_SETS)}.")
+    return {name: TOOLS[name] for name in TOOL_SETS[tool_set]}
+
+
+def tool_schemas(tool_set: str = DEFAULT_TOOL_SET) -> list[dict]:
+    """Function-calling schemas sent to the model: name, docstring and input schema."""
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": name,
+                "description": fn.__doc__,
+                "parameters": TypeAdapter(fn).json_schema(),
+            },
+        }
+        for name, fn in sorted(toolbox(tool_set).items())
+    ]
+
 
 # Keep output schemas separate from the provider's function-calling format.
 TOOL_RETURNS = {

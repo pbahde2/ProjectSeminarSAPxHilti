@@ -44,7 +44,7 @@ def reference_plan(case: Case) -> list[str]:
     return list(model.path_for(case.attributes()).activities)
 
 
-def noisy_plan(plan: list[str], random: Random) -> list[str]:
+def noisy_plan(plan: list[str], random: Random, distractors=DISTRACTORS) -> list[str]:
     plan = list(plan)
     if random.random() < 0.2 and len(plan) > 2:
         plan.pop(random.randrange(1, len(plan)))
@@ -53,8 +53,9 @@ def noisy_plan(plan: list[str], random: Random) -> list[str]:
         plan[i], plan[i + 1] = plan[i + 1], plan[i]
     if random.random() < 0.15:
         plan = [SWAP_BRANCH.get(a, a) for a in plan]
-    if random.random() < 0.15:
-        plan.insert(random.randrange(1, len(plan) + 1), random.choice(DISTRACTORS))
+    # Draw even without distractors, so a seed gives the same other deviations in both tool sets.
+    if random.random() < 0.15 and distractors:
+        plan.insert(random.randrange(1, len(plan) + 1), random.choice(distractors))
     if random.random() < 0.1:
         if "create_packaging_order" in plan:
             plan.remove("create_packaging_order")
@@ -112,6 +113,8 @@ class ScriptedChatModel(BaseChatModel):
     salt: str = ""
     plan: list[str] | None = None
     random: Any = None
+    # Public tool names bound by the agent. None means all registered tools.
+    available: frozenset[str] | None = None
 
     @classmethod
     def from_name(cls, model: str, salt: str = "") -> "ScriptedChatModel":
@@ -126,7 +129,8 @@ class ScriptedChatModel(BaseChatModel):
         return f"scripted-{self.policy}"
 
     def bind_tools(self, tools, **kwargs):
-        return self
+        names = frozenset(t["function"]["name"] for t in tools)
+        return self.model_copy(update={"available": names})
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
         from .tools import PUBLIC_NAMES
@@ -137,7 +141,14 @@ class ScriptedChatModel(BaseChatModel):
             self.random = Random(None if self.seed is None else f"{self.seed}|{self.salt}")
         if self.plan is None:
             plan = reference_plan(case)
-            self.plan = noisy_plan(plan, self.random) if self.policy == "noisy" else plan
+            distractors = [
+                a
+                for a in DISTRACTORS
+                if self.available is None or PUBLIC_NAMES[a] in self.available
+            ]
+            self.plan = (
+                noisy_plan(plan, self.random, distractors) if self.policy == "noisy" else plan
+            )
         documents, done = {}, 0
         for message in messages:
             if isinstance(message, ToolMessage):

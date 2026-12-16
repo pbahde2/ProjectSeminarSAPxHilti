@@ -1,179 +1,127 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
-import {
-  ShellBar,
-  ShellBarItem,
-  SideNavigation,
-  SideNavigationGroup,
-  SideNavigationItem,
-  Tag,
-} from '@ui5/webcomponents-react'
-import { api, type DatasetInfo, type Filters } from './api'
-import FilterPanel from './components/FilterPanel'
-import Overview from './views/Overview'
-import ProcessExplorer from './views/ProcessExplorer'
-import VariantExplorer from './views/VariantExplorer'
-import Conformance from './views/Conformance'
-import Compare from './views/Compare'
-import Traces from './views/Traces'
-import Runner from './views/Runner'
-import MockSap from './views/MockSap'
+import { createContext, useCallback, useContext, useEffect, useState } from 'react'
+import { api, type Case, type Config, type DatasetInfo, type Tool } from './api'
+import { RoleTag } from './components/ui'
+import RunView from './views/RunView'
+import CompareView from './views/CompareView'
+import ExperimentsView from './views/ExperimentsView'
+import MockSystemView from './views/MockSystemView'
 
-export type ViewKey =
-  | 'overview'
-  | 'explorer'
-  | 'variants'
-  | 'conformance'
-  | 'compare'
-  | 'traces'
-  | 'runner'
-  | 'sap'
+export type ViewKey = 'run' | 'compare' | 'experiments' | 'mock'
 
-interface DatasetState {
-  datasets: DatasetInfo[]
-  dataset: DatasetInfo | null
-  datasetId: string
-  setDatasetId: (id: string) => void
-  options: Record<string, string[]>
-  filters: Filters
-  setFilters: (filters: Filters) => void
-  refresh: () => void
-  version: number
-  navigate: (view: ViewKey, extra?: { runId?: string; filters?: Filters }) => void
-  focusRun: string | null
+const VIEWS: { key: ViewKey; label: string; hint: string }[] = [
+  { key: 'run', label: 'Run a case', hint: 'One case, one knowledge configuration, step by step' },
+  { key: 'compare', label: 'Compare knowledge', hint: 'The same case under the four configurations' },
+  { key: 'experiments', label: 'Experiments & logs', hint: 'Batch runs, recorded traces and event log export' },
+  { key: 'mock', label: 'Mock system & tools', hint: 'Tool documentation and manual calls' },
+]
+
+interface Route {
+  view: ViewKey
+  args: string[]
 }
 
-const DatasetContext = createContext<DatasetState | null>(null)
+function parseHash(): Route {
+  const [view, ...args] = window.location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent)
+  return VIEWS.some((v) => v.key === view) ? { view: view as ViewKey, args } : { view: 'run', args: [] }
+}
 
-export function useDataset(): DatasetState {
-  const value = useContext(DatasetContext)
-  if (!value) throw new Error('DatasetContext missing')
+interface AppData {
+  config: Config | null
+  tools: Tool[]
+  cases: Case[]
+  datasets: DatasetInfo[]
+  refreshDatasets: () => void
+  go: (view: ViewKey, ...args: string[]) => void
+}
+
+const AppContext = createContext<AppData | null>(null)
+
+export function useApp(): AppData {
+  const value = useContext(AppContext)
+  if (!value) throw new Error('useApp outside App')
   return value
 }
 
-const MINING_VIEWS: ViewKey[] = ['overview', 'explorer', 'variants', 'conformance', 'compare', 'traces']
-const ALL_VIEWS: ViewKey[] = [...MINING_VIEWS, 'runner', 'sap']
-
-function viewFromHash(): ViewKey {
-  const key = window.location.hash.replace(/^#\/?/, '') as ViewKey
-  return ALL_VIEWS.includes(key) ? key : 'overview'
-}
-
 export default function App() {
-  const [view, setView] = useState<ViewKey>(viewFromHash)
+  const [route, setRoute] = useState<Route>(parseHash)
+  const [config, setConfig] = useState<Config | null>(null)
+  const [tools, setTools] = useState<Tool[]>([])
+  const [cases, setCases] = useState<Case[]>([])
   const [datasets, setDatasets] = useState<DatasetInfo[]>([])
-  const [datasetId, setDatasetId] = useState<string>('')
-  const [options, setOptions] = useState<Record<string, string[]>>({})
-  const [filters, setFilters] = useState<Filters>({})
-  const [version, setVersion] = useState(0)
-  const [focusRun, setFocusRun] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
 
-  const refresh = useCallback(() => {
-    api.get<DatasetInfo[]>('/api/datasets').then((list) => {
-      setDatasets(list)
-      setVersion((v) => v + 1)
-      setDatasetId((current) => {
-        const wanted = current || new URLSearchParams(window.location.search).get('dataset') || ''
-        return list.some((d) => d.id === wanted) ? wanted : list[0]?.id || ''
-      })
-    })
+  const refreshDatasets = useCallback(() => {
+    api.get<DatasetInfo[]>('/api/datasets').then(setDatasets).catch(() => {})
   }, [])
 
-  useEffect(refresh, [refresh])
+  useEffect(() => {
+    Promise.all([
+      api.get<Config>('/api/config'),
+      api.get<Tool[]>('/api/tools'),
+      api.get<Case[]>('/api/cases'),
+    ])
+      .then(([c, t, cs]) => {
+        setConfig(c)
+        setTools(t)
+        setCases(cs)
+      })
+      .catch((e: Error) =>
+        setError(`Cannot reach the backend: ${e.message}. Start it with python -m repair_agent.server`),
+      )
+    refreshDatasets()
+  }, [refreshDatasets])
 
   useEffect(() => {
-    const sync = () => setView(viewFromHash())
+    const sync = () => setRoute(parseHash())
     window.addEventListener('hashchange', sync)
     return () => window.removeEventListener('hashchange', sync)
   }, [])
 
-  useEffect(() => {
-    if (!datasetId) return
-    setFilters({})
-    api
-      .get<{ options: Record<string, string[]> }>(`/api/datasets/${encodeURIComponent(datasetId)}`)
-      .then((d) => setOptions(d.options))
-  }, [datasetId, version])
-
-  const navigate = useCallback((next: ViewKey, extra?: { runId?: string; filters?: Filters }) => {
-    if (extra?.filters) setFilters(extra.filters)
-    setFocusRun(extra?.runId ?? null)
-    setView(next)
-    if (window.location.hash !== '#/' + next) window.history.pushState(null, '', '#/' + next)
+  const go = useCallback((view: ViewKey, ...args: string[]) => {
+    window.location.hash = '/' + [view, ...args].map(encodeURIComponent).join('/')
   }, [])
 
-  const dataset = datasets.find((d) => d.id === datasetId) || null
-  const state = useMemo<DatasetState>(
-    () => ({
-      datasets,
-      dataset,
-      datasetId,
-      setDatasetId,
-      options,
-      filters,
-      setFilters,
-      refresh,
-      version,
-      navigate,
-      focusRun,
-    }),
-    [datasets, dataset, datasetId, options, filters, refresh, version, navigate, focusRun],
-  )
-
   return (
-    <DatasetContext.Provider value={state}>
-      <div className="app">
-        <ShellBar
-          primaryTitle="Repair Order Lab"
-          secondaryTitle="Mock SAP S/4HANA · Agentic Process Intelligence"
-          logo={<span className="logo-mark">RO</span>}
-        >
-          <ShellBarItem icon="refresh" text="Reload datasets" onClick={refresh} />
-        </ShellBar>
-        <div className="body">
-          <SideNavigation
-            className="nav"
-            onSelectionChange={(e) => {
-              const key = (e.detail.item as HTMLElement).dataset.key as ViewKey
-              if (key) navigate(key)
-            }}
-          >
-            <SideNavigationGroup text="Process Intelligence" expanded>
-              <SideNavigationItem text="Dashboard" icon="kpi-corporate-performance" data-key="overview" selected={view === 'overview'} />
-              <SideNavigationItem text="Process Explorer" icon="add-process" data-key="explorer" selected={view === 'explorer'} />
-              <SideNavigationItem text="Variant Explorer" icon="list" data-key="variants" selected={view === 'variants'} />
-              <SideNavigationItem text="Conformance" icon="decision" data-key="conformance" selected={view === 'conformance'} />
-              <SideNavigationItem text="Compare Segments" icon="compare" data-key="compare" selected={view === 'compare'} />
-              <SideNavigationItem text="Agent Traces" icon="history" data-key="traces" selected={view === 'traces'} />
-            </SideNavigationGroup>
-            <SideNavigationGroup text="Experiment" expanded>
-              <SideNavigationItem text="Experiment Runner" icon="lab" data-key="runner" selected={view === 'runner'} />
-              <SideNavigationItem text="Mock S/4HANA" icon="it-system" data-key="sap" selected={view === 'sap'} />
-            </SideNavigationGroup>
-          </SideNavigation>
-          <main className="content">
-            {MINING_VIEWS.includes(view) && <FilterPanel />}
-            {MINING_VIEWS.includes(view) && !datasetId && (
-              <div className="empty">
-                No dataset yet. Run an experiment in the <b>Experiment Runner</b>.
-              </div>
-            )}
-            {MINING_VIEWS.includes(view) && dataset?.synthetic && (
-              <div className="banner warn">
-                <Tag design="Critical">synthetic</Tag> This dataset was produced by a scripted test model,
-                not by a language model. Use it to test the pipeline only.
-              </div>
-            )}
-            {datasetId && view === 'overview' && <Overview />}
-            {datasetId && view === 'explorer' && <ProcessExplorer />}
-            {datasetId && view === 'variants' && <VariantExplorer />}
-            {datasetId && view === 'conformance' && <Conformance />}
-            {datasetId && view === 'compare' && <Compare />}
-            {datasetId && view === 'traces' && <Traces />}
-            {view === 'runner' && <Runner />}
-            {view === 'sap' && <MockSap />}
-          </main>
+    <AppContext.Provider value={{ config, tools, cases, datasets, refreshDatasets, go }}>
+      <header className="app-header">
+        <div className="brand">
+          <span className="logo">RO</span>
+          <div>
+            <h1>Repair Order Agent Lab</h1>
+            <p>Single LLM agent · mocked SAP S/4HANA · process knowledge experiments</p>
+          </div>
         </div>
+        <nav className="tabs">
+          {VIEWS.map((v) => (
+            <a key={v.key} href={`#/${v.key}`} className={route.view === v.key ? 'active' : ''} title={v.hint}>
+              {v.label}
+            </a>
+          ))}
+        </nav>
+      </header>
+      <div className="principle">
+        <span>
+          <RoleTag role="can" /> Tools define what the agent can do
+        </span>
+        <span>
+          <RoleTag role="should" /> Process knowledge defines what it should do
+        </span>
+        <span>
+          <RoleTag role="will" /> The agent decides what it will do
+        </span>
+        <span>
+          <RoleTag role="actually" /> Event logs record what it actually did
+        </span>
       </div>
-    </DatasetContext.Provider>
+      <main className="app-main">
+        {error && <div className="note note-bad">{error}</div>}
+        {route.view === 'run' && <RunView />}
+        {route.view === 'compare' && <CompareView />}
+        {route.view === 'experiments' && (
+          <ExperimentsView experimentId={route.args[0]} runId={route.args[1]} />
+        )}
+        {route.view === 'mock' && <MockSystemView />}
+      </main>
+    </AppContext.Provider>
   )
 }

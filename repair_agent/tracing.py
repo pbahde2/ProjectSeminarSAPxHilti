@@ -118,6 +118,36 @@ class Trace:
                     self.listener(self.data, entry)
 
 
+def llm_reply(outputs: dict | None) -> dict:
+    """Text, reasoning and requested tool calls of a recorded chat model reply."""
+    outputs = outputs or {}
+    content = outputs.get("content")
+    text, thinking = [], []
+    if isinstance(content, str):
+        text.append(content)
+    elif isinstance(content, list):
+        for block in content:
+            if isinstance(block, str):
+                text.append(block)
+            elif block.get("type") == "text":
+                text.append(block.get("text", ""))
+            elif block.get("type") in ("thinking", "reasoning"):
+                thinking.append(block.get("thinking") or block.get("reasoning") or "")
+    reasoning = (outputs.get("additional_kwargs") or {}).get("reasoning_content")
+    if reasoning:
+        thinking.append(reasoning)
+    calls = [
+        {"name": c.get("name"), "args": c.get("args"), "id": c.get("id")}
+        for c in (outputs.get("tool_calls") or []) + (outputs.get("invalid_tool_calls") or [])
+    ]
+    return {
+        "text": "\n".join(t for t in text if t).strip(),
+        "thinking": "\n".join(t for t in thinking if t).strip(),
+        "calls": calls,
+        "model": (outputs.get("response_metadata") or {}).get("model_name"),
+    }
+
+
 def business_events(run: dict):
     """Keep every tool attempt, including rejected arguments and unknown names."""
     tools = (s for s in run["spans"] if s["kind"] == "TOOL")

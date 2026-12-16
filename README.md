@@ -2,14 +2,14 @@
 
 This project investigates the impact of different process knowledge representations on agentic business process execution. A tool-calling LLM executes a repair order subprocess for synthetic cases under four knowledge configurations: no process knowledge, conventional process documentation, BPMN, and Process Atoms.
 
-The experiment evaluates process conformance in terms of activity selection, execution order, completeness, redundancy and data flow. Ten mock tools simulate SAP S/4HANA transactions. All tool executions are recorded as an event log and evaluated against the reference model, and the agent behaviour can be explored with process mining views modelled on SAP Signavio Process Intelligence.
+The experiment evaluates process conformance in terms of activity selection, execution order, completeness, redundancy and data flow. Seven mock tools (optionally ten, with three distractors) simulate SAP S/4HANA transactions. All tool executions are recorded as an event log and evaluated against the reference model. A small web UI shows each layer of the setup: what the agent receives, what it decides, what the mock system records.
 
 The [process document](knowledge/Dokument.pdf), [BPMN model](knowledge/model.bpmn) and [Process Atoms](knowledge/atoms.json) are available. The mock functions have no SAP connection and create no real documents, shipments or messages.
 
 ```
 cases/*.json ─┐                       ┌─> runs/<experiment>/  runs.csv · events.csv · traces/*.json
 prompts/*.txt ├─> repair_agent (CLI) ─┤
-knowledge/*  ─┘   agent loop + mock   └─> repair_agent.mining ─> Web UI · XES · Signavio upload · CSV
+knowledge/*  ─┘   agent loop + mock   └─> repair_agent.mining ─> Web UI · CSV · XES · agent log
                   S/4HANA (tools.py)        (checks.py, bpmn.py)
 ```
 
@@ -24,7 +24,7 @@ knowledge/*  ─┘   agent loop + mock   └─> repair_agent.mining ─> Web U
 | Reference paths | Hand-coded in the analysis | Derived from `knowledge/model.bpmn` (exclusive gateways and their labels) |
 | Checks | O1–O5, P1–P2, C1–C2 | The same nine checks plus D1–D3 for data flow, alignment-based fitness and deviation categories |
 | Output | `runs/` overwritten by each experiment | One directory per experiment, append-only |
-| Analysis | Notebook | Notebook, plus a web UI for process mining, tracing, experiment runs and manual mock transactions |
+| Analysis | Notebook | Notebook, plus a web UI for single runs, knowledge comparison, recorded traces and manual mock transactions |
 
 v1 and v2 results are **not directly comparable**: the tools and cases differ. The first experiment (1200 Haiku 5.5 runs) is kept as the dataset `datasets/v1-haiku-5-5-legacy`, re-scored with the v2 checks. The recomputed O/P/C checks match the original `conformance_by_run.csv` for all 1200 runs. That dataset has no timestamps (they are synthetic and only encode the order) and no tool arguments, so its durations and D1–D3 are empty.
 
@@ -54,7 +54,7 @@ cp -n .env.example .env && chmod 600 .env
 python -m repair_agent cases/001.json --knowledge all --preview
 ```
 
-**Preview works without an API key.** It prints the initial messages for all four knowledge configurations, the ten input schemas under `tools` and their output schemas under `returns`. It makes no model calls and writes nothing.
+**Preview works without an API key.** It prints the initial messages for all four knowledge configurations, the input schemas of the selected tool set under `tools` and their output schemas under `returns`. It makes no model calls and writes nothing.
 
 ### Try everything without an API key
 
@@ -79,24 +79,26 @@ cd ..
 python -m repair_agent.server        # http://127.0.0.1:8000
 ```
 
-For frontend development, run `npm run dev` in `frontend/` (port 5173, proxies `/api` to port 8000) next to `python -m repair_agent.server --reload`. The UI uses [UI5 Web Components for React](https://sap.github.io/ui5-webcomponents-react/) (SAP Horizon theme) and [bpmn-js](https://bpmn.io/toolkit/bpmn-js/).
+For frontend development, run `npm run dev` in `frontend/` (port 5173, proxies `/api` to port 8000) next to `python -m repair_agent.server --reload`. The UI is plain React; [bpmn-js](https://bpmn.io/toolkit/bpmn-js/) is loaded only to draw the BPMN knowledge.
 
-| View | Purpose | Signavio counterpart |
-| --- | --- | --- |
-| Dashboard | KPIs and the workbook check matrix by knowledge configuration, deviation ranking, run status | Investigation overview |
-| Process Explorer | Directly-follows graph with frequency, case and median-time metrics, activity and path sliders, red dashed paths that are not in the BPMN model. *Agent behaviour* level shows LLM turns and tool attempts | Process Explorer |
-| Variant Explorer | Variants with share, conformance, knowledge and case type breakdown | Variant Explorer |
-| Conformance | The BPMN model with per-task executions, skips and wrong branches, gateway decision rates, deviation table | Conformance / BPMN overlay |
-| Compare Segments | Segments by one dimension side by side (e.g. each knowledge configuration or model) on top of the global filters | Comparison widgets |
-| Agent Traces | Each run with its LLM turns, tool calls, document flow and checks | Case view |
-| Experiment Runner | Start experiments, follow runs live, preview prompts. API keys stay in the server's `.env` and never reach the browser | – |
-| Mock S/4HANA | Call the same mock functions by hand and see the document flow, e.g. to explain the tools in a presentation | – |
+The pages follow the architecture of the experiment (runner → process knowledge → tool documentation → agent → mock system → event log). Colour tags mark the four roles: **CAN** (tools), **SHOULD** (process knowledge), **WILL** (agent), **ACTUALLY** (event log).
 
-Filters (knowledge, model, effort, case type, conformance, variant, case) apply to all views. Each view exports the filtered data as:
+| Page | What it shows |
+| --- | --- |
+| Run a case | Pick a case, a knowledge configuration and a model. Left: exactly what the agent receives in its fresh context (generic instructions, the process knowledge, the tool documentation, case data and task, and the raw messages). Middle: each LLM turn live, with its reasoning, the tool call and the mock system's response. Right: the business event log and the documents created in the mock system, with references flagged as existing, unknown or of the wrong type |
+| Compare knowledge | The same case under the selected configurations, run now or taken from an experiment. A matrix shows which activities each configuration executed and at which position; rows that differ are highlighted. No reference model is applied here |
+| Experiments & logs | Start batch experiments (cases × knowledge × models × repetitions) and follow them live. Every recorded experiment lists its runs; a run opens as a replay of its trace in the same layout as *Run a case* |
+| Mock system & tools | The tool documentation as the agent sees it, and manual calls against a fresh mock session with its document flow, e.g. to explain the tools in a presentation |
 
-- **Signavio PI upload** (`.zip` with `events.csv` and `cases.csv`, timestamps `yyyy-MM-dd HH:mm:ss.SSS`). In SAP Signavio Process Intelligence create a data source by file upload, use `events.csv` with *Case ID*, *Activity*, *End Time* (and *Start Time*), then add `cases.csv` as case attributes joined on *Case ID*.
-- **XES** (IEEE 1849-2016) at business level or agent level, for ProM, Celonis, PM4Py or Disco.
-- **Conformance CSV**, one row per run with all checks.
+API keys stay in the server's `.env` and never reach the browser. Synthetic runs from scripted models carry a *synthetic* badge.
+
+Every run, experiment, case comparison or filtered selection can be exported as:
+
+- **Business event log (CSV)**: one row per tool attempt with activity, tool, status, timestamps and case attributes.
+- **Agent log (CSV)** in the event data model of [ABM](https://github.com/a-rebmann/ABM): `prompt`, `agent_start`, `call_llm`, `tool_call` and `agent_end` events with `ai:*` attributes (model, tokens, response text and reasoning, tool name, arguments, response, errors). The `case_id` is the run ID; the business `activity`, knowledge configuration and case attributes are added as columns.
+- **XES** (IEEE 1849-2016) at business level or agent level, for ProM, Celonis, PM4Py, Disco or SAP Signavio.
+
+The API also offers a Signavio upload package (`/api/datasets/<id>/export/signavio`: `.zip` with `events.csv` and `cases.csv`) and the conformance CSV (`/export/conformance`, one row per run with all checks). Conformance itself is analysed in the notebook, see below.
 
 ## Configure Claude or OpenAI
 
@@ -149,22 +151,27 @@ Each case is one customer repair request, as in [case 004](cases/004.json). The 
 
 ### Tools
 
-The agent receives the ten tools in alphabetical order in every configuration. Public names are close synonyms of the business activities, so the model cannot match them to the knowledge by string. Docstrings say what a tool does and what it returns, never when to use it. The mapping below is for reading the logs.
+The agent receives the tools of one tool set in alphabetical order, the same in every knowledge configuration. Select the set with `--tools` (CLI) or the *Tools* field (UI):
+
+- `core` (default): the seven activities of the BPMN subprocess, as in the task specification.
+- `extended`: the seven plus three distractors marked *(distractor)* below. They are plausible but not on any BPMN path, so calling one is scored as an undesired activity. This tests whether the knowledge keeps the agent away from wrong but similar actions; the first experiment (v1) used this set.
+
+The tool set is stored in `experiment.json` (`tool_set`, `tools`) and in every trace, not in `runs.csv` or `events.csv`. Experiments without the field used the extended set. Public names are close synonyms of the business activities, so the model cannot match them to the knowledge by string. Docstrings say what a tool does and what it returns, never when to use it. The mapping below is for reading the logs.
 
 | Tool | Business activity (BPMN label) | Parameters | Returns |
 | --- | --- | --- | --- |
 | `email_combined_repair_confirmation` | Send Consolidated Repair Order Confirmation (AMS1 Email) | `repair_order_id`, `email` | `confirmation_id`, `status`, `email` |
-| `email_packaging_confirmation` | Send Packaging Order Confirmation | `packaging_order_id`, `email` | `confirmation_id`, `status`, `email` |
+| `email_packaging_confirmation` | Send Packaging Order Confirmation *(distractor)* | `packaging_order_id`, `email` | `confirmation_id`, `status`, `email` |
 | `email_repair_confirmation` | Send Repair Order Confirmation (AMS1 Email) | `repair_order_id`, `email` | `confirmation_id`, `status`, `email` |
 | `issue_combined_inbound_delivery_note` | Create Consolidated Inbound Delivery (Note) | `repair_order_id`, `serial_numbers` | `delivery_note_id`, `status`, `serial_numbers` |
 | `issue_inbound_delivery_note` | Create Inbound Delivery Note | `repair_order_id`, `serial_number` | `delivery_note_id`, `status`, `serial_numbers` |
-| `issue_outbound_delivery_note` | Create Outbound Delivery Note | `repair_order_id`, `serial_number` | `delivery_note_id`, `status`, `serial_numbers` |
+| `issue_outbound_delivery_note` | Create Outbound Delivery Note *(distractor)* | `repair_order_id`, `serial_number` | `delivery_note_id`, `status`, `serial_numbers` |
 | `open_repair_order` | Create Repair Order | `notification_id`, `serial_numbers` | `repair_order_id`, `status`, `serial_numbers` |
 | `order_packaging_material` | Create Packaging Order | `notification_id`, `packaging`, `ship_to` | `packaging_order_id`, `status`, `packaging` |
 | `register_ams_notification` | Create AMS Notification | `customer_number`, `items` | `notification_id`, `status`, `customer_number`, `item_count` |
-| `revise_ams_notification` | Update AMS Notification | `notification_id`, `serial_number`, `fault` | `revision_id`, `status`, `notification_id` |
+| `revise_ams_notification` | Update AMS Notification *(distractor)* | `notification_id`, `serial_number`, `fault` | `revision_id`, `status`, `notification_id` |
 
-Document numbers are 10-digit numbers from SAP-like number ranges (notifications 3…, repair orders 4…, delivery notes 18…). Each run gets a fresh, seeded mock system, so numbers are reproducible but never valid across runs. Pydantic validates formats only. Missing, extra or malformed arguments return an error the agent can correct. Three tools are not on any BPMN path and are scored as undesired. Two further distractors (`create_replacement_order`, `create_return_order`) are defined but not registered in [tools.py](repair_agent/tools.py).
+Document numbers are 10-digit numbers from SAP-like number ranges (notifications 3…, repair orders 4…, delivery notes 18…). Each run gets a fresh, seeded mock system, so numbers are reproducible but never valid across runs. Pydantic validates formats only. Missing, extra or malformed arguments return an error the agent can correct. Two further distractors (`create_replacement_order`, `create_return_order`) are defined but not registered in [tools.py](repair_agent/tools.py).
 
 ## Read the results
 
@@ -225,15 +232,15 @@ The tests simulate model replies and need no API keys. They cover [provider sele
 ## Code map
 
 - [inputs.py](repair_agent/inputs.py): case schema, prompt files and knowledge loading.
-- [tools.py](repair_agent/tools.py): the mock S/4HANA (`MockSystem`, document register, number ranges) and the ten tools. To add a tool, write a function and register its public name in `TOOLS`. The mocks never check order or business correctness.
+- [tools.py](repair_agent/tools.py): the mock S/4HANA (`MockSystem`, document register, number ranges) and the ten tools. To add a tool, write a function, register its public name in `TOOLS` and add it to a set in `TOOL_SETS`. The mocks never check order or business correctness.
 - [agent.py](repair_agent/agent.py): LangChain `init_chat_model` + `bind_tools`, one tool call per turn, error messages returned to the model.
 - [scripted.py](repair_agent/scripted.py): the offline test models.
 - [tracing.py](repair_agent/tracing.py): spans, business events, experiment directories, optional MLflow.
 - [bpmn.py](repair_agent/bpmn.py): BPMN parsing, paths per gateway decision, prompt stripping, activity labels.
 - [checks.py](repair_agent/checks.py): workbook checks, data-flow checks, alignment, fitness, deviations.
 - [mining.py](repair_agent/mining.py): datasets, filters, KPIs, DFG, variants, model overlay, comparison.
-- [eventlog.py](repair_agent/eventlog.py): XES, Signavio upload and CSV exports.
+- [eventlog.py](repair_agent/eventlog.py): business and ABM agent logs (CSV), XES, Signavio upload and conformance CSV.
 - [api.py](repair_agent/api.py) / [server.py](repair_agent/server.py): FastAPI backend for the UI.
-- [frontend/](frontend): React + UI5 Web Components single-page app.
+- [frontend/](frontend): React single-page app (four pages, see *Web UI*).
 
 The [ABM reference implementation](https://github.com/a-rebmann/ABM) inspired the provider abstraction, typed tools and the separation of technical traces from business events.

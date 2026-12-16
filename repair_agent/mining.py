@@ -29,6 +29,7 @@ DATASET_ROOTS = [ROOT / "runs", ROOT / "datasets"]
 MODEL_FILE = ROOT / "knowledge" / "model.bpmn"
 START, END = "▶ Start", "■ End"
 FILTER_FIELDS = (
+    "run_id",
     "knowledge",
     "model",
     "effort",
@@ -126,6 +127,8 @@ def list_datasets(roots: list[Path] | None = None) -> list[dict]:
                     "runs_planned": meta.get("runs_planned"),
                     "knowledge": meta.get("knowledge", []),
                     "models": meta.get("models", []),
+                    # Experiments before the switch registered all ten tools.
+                    "tool_set": meta.get("tool_set", "extended"),
                     "synthetic": bool(meta.get("synthetic")),
                     "synthetic_timestamps": bool(meta.get("synthetic_timestamps")),
                     "description": meta.get("description", ""),
@@ -515,6 +518,7 @@ def run_rows(runs: list[dict]) -> list[dict]:
         "duration_ms",
         "llm_turns",
         "tokens",
+        "tool_attempts",
         "tool_errors",
         "fitness",
         "conformant",

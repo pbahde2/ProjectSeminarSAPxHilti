@@ -11,7 +11,7 @@ from langchain_core.messages import ToolMessage, convert_to_messages
 
 from .inputs import Case, build_messages
 from .scripted import ScriptedChatModel, is_scripted
-from .tools import TOOL_SCHEMAS, TOOLS, mock_session
+from .tools import DEFAULT_TOOL_SET, mock_session, tool_schemas, toolbox
 from .tracing import Trace
 
 
@@ -45,13 +45,13 @@ def _protect_provider_errors():
         raise
 
 
-def _call_tool(call: dict, turn: int, trace: Trace) -> ToolMessage:
+def _call_tool(call: dict, turn: int, trace: Trace, tools: dict) -> ToolMessage:
     name = call.get("name") or "unknown"
     call_id = call.get("id") or uuid4().hex
     args = call.get("args")
     try:
         with trace.span("TOOL", name, args, turn=turn, tool_call_id=call_id) as span:
-            tool = TOOLS.get(name)
+            tool = tools.get(name)
             if tool is not None:
                 span["activity_id"] = tool.__name__
             if call.get("type") == "invalid_tool_call" or not isinstance(args, dict):
@@ -68,7 +68,8 @@ def _call_tool(call: dict, turn: int, trace: Trace) -> ToolMessage:
     return ToolMessage(content=json.dumps(output), name=name, tool_call_id=call_id)
 
 
-def _execute(settings: Settings, initial: list[dict], trace: Trace) -> str:
+def _execute(settings: Settings, initial: list[dict], trace: Trace, tool_set: str) -> str:
+    tools, schemas = toolbox(tool_set), tool_schemas(tool_set)
     options = {} if settings.temperature is None else {"temperature": settings.temperature}
     if settings.effort == "disabled":
         options["thinking"] = {"type": "disabled"}
@@ -81,9 +82,9 @@ def _execute(settings: Settings, initial: list[dict], trace: Trace) -> str:
         if is_scripted(settings.model):
             meta = trace.data
             salt = f"{meta.get('case_id')}|{meta.get('knowledge')}|{meta.get('repetition')}"
-            model = ScriptedChatModel.from_name(settings.model, salt)
+            model = ScriptedChatModel.from_name(settings.model, salt).bind_tools(schemas)
         else:
-            model = init_chat_model(settings.model, **options).bind_tools(TOOL_SCHEMAS, **binding)
+            model = init_chat_model(settings.model, **options).bind_tools(schemas, **binding)
     history = convert_to_messages(initial)
     for turn in range(1, settings.max_turns + 1):
         inputs = {"messages": [m.model_dump(mode="json") for m in history]}
@@ -125,7 +126,7 @@ def _execute(settings: Settings, initial: list[dict], trace: Trace) -> str:
                     )
                 )
             continue
-        history.append(_call_tool(calls[0], turn, trace))
+        history.append(_call_tool(calls[0], turn, trace, tools))
     raise TurnLimit(f"Reached {settings.max_turns} model turns")
 
 
@@ -140,6 +141,7 @@ def run_case(
     instructions: str = "",
     experiment_id: str | None = None,
     listener=None,
+    tool_set: str = DEFAULT_TOOL_SET,
 ) -> dict:
     """Start a fresh conversation and mock system. Preserve traces even on failure."""
     trace = Trace(
@@ -150,6 +152,7 @@ def run_case(
             "repetition": repetition,
             "synthetic": is_scripted(settings.model),
             **asdict(settings),
+            "tool_set": tool_set,
         },
         use_mlflow,
         listener,
@@ -161,10 +164,10 @@ def run_case(
         with (
             mock_session() as system,
             trace.span(
-                "AGENT", "repair_agent", {"messages": messages, "tools": TOOL_SCHEMAS}
+                "AGENT", "repair_agent", {"messages": messages, "tools": tool_schemas(tool_set)}
             ) as root,
         ):
-            root["outputs"] = {"answer": _execute(settings, messages, trace)}
+            root["outputs"] = {"answer": _execute(settings, messages, trace, tool_set)}
     except Exception as exc:  # noqa: BLE001 - preserve failures across provider SDKs
         run["status"] = "turn_limit" if isinstance(exc, TurnLimit) else "failed"
         run["error"] = f"{type(exc).__name__}: {exc}"
