@@ -85,9 +85,11 @@ def test_api_key_stays_out_of_errors_and_logs(provider, capsys, stage, name):
     output = capsys.readouterr()
     assert "Credentials redacted" in output.out
     assert key not in output.out + output.err
-    logs = list(Path("runs").iterdir())
-    assert len(logs) == 3
-    assert all(key not in path.read_text() for path in logs)
+    [experiment] = Path("runs").iterdir()
+    logs = [path for path in experiment.rglob("*") if path.is_file()]
+    # experiment.json, runs.csv, events.csv and one trace
+    assert len(logs) == 4
+    assert all(key not in path.read_text(encoding="utf-8") for path in logs)
 
 
 def test_model_list_preview_and_override(provider, capsys):

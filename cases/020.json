@@ -1,8 +1,18 @@
 {
   "case_id": "REPAIR-020",
-  "item": "concrete scanner",
-  "fault": "position error",
-  "email": "disposition@example.org",
+  "customer": {
+    "customer_number": "C-100915",
+    "name": "Bau Disposition Klein GmbH",
+    "email": "disposition@example.org",
+    "ship_to": "Kanalweg 5, 04109 Leipzig"
+  },
   "packaging": "standard_box",
-  "order_type": "standard"
+  "order_type": "standard",
+  "items": [
+    {
+      "material": "concrete scanner",
+      "serial_number": "CS-90377",
+      "fault": "position error"
+    }
+  ]
 }

@@ -1,0 +1,8 @@
+{
+  "case_id": "REPAIR-001",
+  "item": "dust extractor",
+  "fault": "intermittent shutdown",
+  "email": "werkstatt@example.org",
+  "packaging": "none",
+  "order_type": "standard"
+}

@@ -1,0 +1,8 @@
+{
+  "case_id": "REPAIR-002",
+  "item": "tower light",
+  "fault": "power loss at extension",
+  "email": "betrieb@example.org",
+  "packaging": "long_box",
+  "order_type": "standard"
+}

@@ -1,7 +1,8 @@
-"""Offline experiments. Only test doubles prescribe any sequence of calls."""
+"""Offline experiments (v2 mock system). Only test doubles prescribe any sequence of calls."""
 
 import csv
 import json
+import re
 from collections import Counter
 from pathlib import Path
 from unittest.mock import Mock
@@ -9,37 +10,49 @@ from unittest.mock import Mock
 import pytest
 from langchain_core.messages import AIMessage
 from pydantic import ValidationError
-from pypdf import PdfReader, PdfWriter
 
-from analysis import conformance
-from repair_agent import agent, tools
+from repair_agent import agent, bpmn, mining, tools
 from repair_agent.__main__ import main
-from repair_agent.inputs import INSTRUCTIONS, Case, load_knowledge
+from repair_agent.inputs import (
+    DEFAULT_INSTRUCTIONS,
+    Case,
+    build_messages,
+    load_knowledge,
+    read_prompt,
+)
+from repair_agent.scripted import DISTRACTORS
 from repair_agent.tracing import business_events
 
 ROOT = Path(__file__).resolve().parents[1]
-SAMPLE = ROOT / "cases/001.json"
+KNOWLEDGE = ROOT / "knowledge"
+SAMPLE = ROOT / "cases/001.json"  # standard order, no packaging
+COMPONENT = ROOT / "cases/003.json"  # component order, no packaging
 CASE = Case.model_validate_json(SAMPLE.read_bytes())
-ADDITIONAL_ACTIVITIES = {
-    "update_ams_notification",
-    "send_packaging_order_confirmation",
-    "create_replacement_order",
-    "create_outbound_delivery_note",
-    "create_return_order",
-    "send_repair_status_update",
-    "close_repair_order",
-}
 
 
-def example_args(name):
-    schema = next(s["function"] for s in tools.TOOL_SCHEMAS if s["function"]["name"] == name)
-    return {field: getattr(CASE, field) for field in schema["parameters"]["required"]}
+def read_json(path: Path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def read_csv(path: Path) -> list[dict]:
+    with path.open(newline="", encoding="utf-8") as stream:
+        return list(csv.DictReader(stream))
+
+
+def only_experiment(root: Path) -> Path:
+    [directory] = [p for p in root.iterdir() if p.is_dir()]
+    return directory
 
 
 def call(name, key, **args):
-    if not args and name in tools.TOOLS:
-        args = example_args(name)
     return {"name": name, "id": key, "args": args}
+
+
+def notification_args(case: Case = CASE) -> dict:
+    return {
+        "customer_number": case.customer.customer_number,
+        "items": [item.model_dump() for item in case.items],
+    }
 
 
 @pytest.fixture
@@ -53,410 +66,171 @@ def run(**kwargs):
     return agent.run_case(CASE, "Test", "baseline", None, agent.Settings("test:model", **kwargs))
 
 
-def test_direct_functions_and_documentation():
-    names = [spec["function"]["name"] for spec in tools.TOOL_SCHEMAS]
-    assert len(names) == len(tools.TOOLS) == 10
-    activities = set(conformance.RANK) | {
-        "send_packaging_order_confirmation",
-        "create_outbound_delivery_note",
-        "update_ams_notification",
-    }
+# --- Tools ----------------------------------------------------------------------------------
+
+
+def test_tool_sets():
+    core = [spec["function"]["name"] for spec in tools.tool_schemas()]
+    extended = [spec["function"]["name"] for spec in tools.tool_schemas("extended")]
+    assert tools.DEFAULT_TOOL_SET == "core" and len(core) == 7 and len(extended) == 10
+    assert core == sorted(core) and extended == sorted(tools.TOOLS)
+    # The seven tools are exactly the activities of the reference BPMN model.
+    model = bpmn.load(ROOT / "knowledge" / "model.bpmn")
+    activities = {a for path in model.paths for a in path.activities}
+    assert {tools.TOOLS[name].__name__ for name in core} == activities
+    assert {tools.TOOLS[n].__name__ for n in set(extended) - set(core)} == set(DISTRACTORS)
+    with pytest.raises(ValueError, match="Unknown tool set"):
+        tools.tool_schemas("all")
+
+
+def test_tool_documentation_says_what_not_when():
+    names = [spec["function"]["name"] for spec in tools.tool_schemas("extended")]
     assert set(names) == set(tools.TOOL_RETURNS)
-    assert names == sorted(tools.TOOLS)
-    assert {fn.__name__ for fn in tools.TOOLS.values()} == activities
-    assert set(names).isdisjoint(activities)
-    for spec in tools.TOOL_SCHEMAS:
+    # Public names differ from the activity names used for conformance checking.
+    assert set(names).isdisjoint(tools.PUBLIC_NAMES)
+    for spec in tools.tool_schemas("extended"):
         fn = spec["function"]
-        tool = tools.TOOLS[fn["name"]]
-        assert fn["description"] == tool.__doc__
+        assert fn["description"] == tools.TOOLS[fn["name"]].__doc__
         properties = fn["parameters"]["properties"]
         assert properties and set(properties) == set(fn["parameters"]["required"])
-        assert all(field["description"] for field in properties.values())
-        assert fn["parameters"]["additionalProperties"] is False
-        args = example_args(fn["name"])
-        result = tool(**args)
-        assert set(result) == set(tools.TOOL_RETURNS[fn["name"]]["required"])
-        assert result["status"] in {"created", "sent", "updated", "closed"}
-        assert all(field in fn["description"] for field in result)
-        assert any(result.get(key) == value for key, value in args.items())
-        with pytest.raises(ValidationError):
-            tool()
-        with pytest.raises(ValidationError):
-            tool(**{**args, next(iter(args)): " "})
-        with pytest.raises(ValidationError):
-            tool(**args, customer_id="unexpected")
-    args = example_args("register_ams_notification")
-    assert (
-        tools.create_ams_notification(**args)["notification_id"]
-        != tools.create_ams_notification(**args)["notification_id"]
-    )
+        assert all(field.get("description") for field in properties.values())
+        # No process logic in the documentation (implement.txt).
+        words = set(re.findall(r"[a-z]+", fn["description"].lower()))
+        assert words.isdisjoint({"before", "after", "first", "then", "must", "only", "required"})
+
+
+def test_ids_chain_between_tools_without_enforcing_order():
+    with tools.mock_session() as system:
+        notification = tools.TOOLS["register_ams_notification"](**notification_args())
+        repair = tools.TOOLS["open_repair_order"](
+            notification_id=notification["notification_id"],
+            serial_numbers=[CASE.items[0].serial_number],
+        )
+        delivery = tools.TOOLS["issue_inbound_delivery_note"](
+            repair_order_id=repair["repair_order_id"], serial_number=CASE.items[0].serial_number
+        )
+        # Unknown and wrongly typed references are accepted and only recorded.
+        tools.TOOLS["email_repair_confirmation"](
+            repair_order_id="4000000001", email=CASE.customer.email
+        )
+        tools.TOOLS["email_repair_confirmation"](
+            repair_order_id=delivery["delivery_note_id"], email=CASE.customer.email
+        )
+    numbers = [d["number"] for d in system.documents]
+    assert len(set(numbers)) == 5 and all(len(n) == 10 and n.isdigit() for n in numbers)
+    assert numbers[0].startswith("3") and numbers[1].startswith("4")
+    references = [d["references"] for d in system.documents]
+    assert references[0] == []
+    assert references[1][0] | {"exists": True, "type_matches": True} == references[1][0]
+    assert references[3][0]["exists"] is False
+    assert (references[4][0]["exists"], references[4][0]["type_matches"]) == (True, False)
+
+
+def test_every_run_gets_a_fresh_reproducible_system():
+    def numbers():
+        with tools.mock_session() as system:
+            tools.TOOLS["register_ams_notification"](**notification_args())
+        return [d["number"] for d in system.documents]
+
+    assert numbers() == numbers()
+    with tools.mock_session() as outer, tools.mock_session() as inner:
+        tools.TOOLS["register_ams_notification"](**notification_args())
+    assert outer.documents == [] and len(inner.documents) == 1
+
+
+def test_formats_are_validated_and_errors_reach_the_caller():
+    system = tools.MockSystem()
+    with pytest.raises(ValidationError):
+        system.call("register_ams_notification", {"customer_number": CASE.customer.customer_number})
+    with pytest.raises(ValidationError):
+        system.call("register_ams_notification", {**notification_args(), "note": "unexpected"})
+    with pytest.raises(ValidationError):
+        system.call("email_repair_confirmation", {"repair_order_id": "4000000001", "email": "x"})
+    with pytest.raises(ValueError, match="Unknown tool"):
+        system.call("delete_everything", {})
+    assert len(system.calls) == 4 and all("error" in c for c in system.calls)
+    assert system.documents == []
+
+
+# --- Cases, knowledge and prompts -----------------------------------------------------------
 
 
 def test_balanced_repair_cases():
-    files = sorted((ROOT / "cases").glob("*.json"))
-    cases = [Case.model_validate_json(path.read_bytes()) for path in files]
+    cases = [
+        Case.model_validate_json(p.read_bytes()) for p in sorted((ROOT / "cases").glob("*.json"))
+    ]
     assert [c.case_id for c in cases] == [f"REPAIR-{i:03d}" for i in range(1, 21)]
-    assert len({c.item for c in cases}) == 10
-    assert Counter((c.packaging != "none", c.order_type == "component") for c in cases) == {
+    assert Counter((c.packaging_required, c.component_order) for c in cases) == {
         (False, False): 5,
         (True, False): 5,
         (False, True): 5,
         (True, True): 5,
     }
+    for case in cases:
+        assert (len(case.items) == 1) != case.component_order
+        assert case.customer.email.endswith("@example.org")
 
 
-def test_case_rejects_multiple_items():
-    with pytest.raises(ValidationError, match="Extra inputs"):
-        Case.model_validate({**json.loads(SAMPLE.read_text()), "items": ["a", "b"]})
-
-
-def test_knowledge_replacement(tmp_path):
-    assert load_knowledge(tmp_path, "baseline") is None
-    for text in ("first version", "changed version"):
-        (tmp_path / "atoms.json").write_text(text)
-        assert load_knowledge(tmp_path, "atoms") == text
-
-
-@pytest.mark.parametrize("field", ["packaging", "order_type"])
-def test_case_categories_are_required(field):
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda d: d["items"].append({**d["items"][0], "serial_number": "X-1"}), "exactly one"),
+        (lambda d: d.update(order_type="component"), "at least two"),
+        (lambda d: d.update(note="free text"), "Extra inputs"),
+        (lambda d: d.update(packaging="crate"), "packaging"),
+    ],
+)
+def test_case_schema_rejects_inconsistent_cases(change, message):
     data = CASE.model_dump()
-    del data[field]
-    with pytest.raises(ValidationError, match="Field required"):
-        Case.model_validate(data)
-    data[field] = "unknown"
-    with pytest.raises(ValidationError):
+    change(data)
+    with pytest.raises(ValidationError, match=message):
         Case.model_validate(data)
 
 
-def test_fixed_atoms_take_precedence_without_reshuffling(tmp_path):
-    original = [{"title": "first"}, {"title": "second"}]
-    (tmp_path / "atoms.json").write_text(json.dumps(original))
-    assert json.loads(load_knowledge(tmp_path, "atoms")) == original
-    shuffled = original[::-1]
-    (tmp_path / "atoms_shuffled.json").write_text(json.dumps(shuffled))
-    for _ in range(2):
-        assert json.loads(load_knowledge(tmp_path, "atoms")) == shuffled
+def test_duplicate_serial_numbers_are_rejected():
+    data = Case.model_validate_json(COMPONENT.read_bytes()).model_dump()
+    data["items"][1]["serial_number"] = data["items"][0]["serial_number"]
+    with pytest.raises(ValidationError, match="unique"):
+        Case.model_validate(data)
 
 
-def test_case_schema_rejects_notes_and_invalid_email():
-    with pytest.raises(ValidationError) as exc:
-        Case.model_validate({**CASE.model_dump(), "notes": "Example", "email": "invalid"})
-    assert {e["loc"] for e in exc.value.errors()} == {("notes",), ("email",)}
+def test_knowledge_configurations():
+    assert load_knowledge(KNOWLEDGE, "baseline") is None
+    raw = (KNOWLEDGE / "model.bpmn").read_text(encoding="utf-8")
+    stripped = load_knowledge(KNOWLEDGE, "bpmn")
+    assert load_knowledge(KNOWLEDGE, "bpmn_raw") == raw
+    assert len(stripped) < len(raw) / 2
+    assert "BPMNDiagram" not in stripped and "Create AMS Notification" in stripped
+    assert len(json.loads(load_knowledge(KNOWLEDGE, "atoms"))) == 11
+    assert "Repair" in load_knowledge(KNOWLEDGE, "document")
 
 
-def test_case_flags_are_visible_in_every_condition(capsys):
-    files = sorted((ROOT / "cases").glob("*.json"))
-    assert (
-        main(
-            [
-                *map(str, files),
-                "--knowledge-dir",
-                str(ROOT / "knowledge"),
-                "--knowledge",
-                "all",
-                "--preview",
-            ]
-        )
-        == 0
+def test_knowledge_is_the_only_difference_between_conditions():
+    instructions = read_prompt(DEFAULT_INSTRUCTIONS)
+    messages = {
+        name: build_messages(CASE, "Task", load_knowledge(KNOWLEDGE, name), instructions)
+        for name in ("baseline", "document", "bpmn", "atoms")
+    }
+    users = {m[1]["content"] for m in messages.values()}
+    assert len(users) == 1
+    assert json.loads(users.pop()) == {"task": "Task", "case": CASE.model_dump()}
+    assert messages["baseline"][0]["content"] == instructions
+    for name in ("document", "bpmn", "atoms"):
+        system = messages[name][0]["content"]
+        assert system.startswith(instructions + "\n\nProcess knowledge:\n")
+    # The generic instructions carry no process knowledge.
+    assert not re.search(
+        r"notification|repair order|packaging|delivery", instructions, re.IGNORECASE
     )
-    preview = json.loads(capsys.readouterr().out)
-    assert len(preview["prompts"]) == len(files) * 4
-    assert preview["tools"] == tools.TOOL_SCHEMAS
-    assert preview["returns"] == tools.TOOL_RETURNS
-    for path in files:
-        raw = json.loads(path.read_text())
-        prompts = [p for p in preview["prompts"] if p["case_id"] == raw["case_id"]]
-        assert {p["knowledge"] for p in prompts} == {"baseline", "document", "bpmn", "atoms"}
-        for prompt in prompts:
-            assert json.loads(prompt["messages"][1]["content"])["case"] == raw
 
 
-@pytest.mark.parametrize("number", [1, 2, 3, 4])
-def test_public_tool_names_score_as_process_activities(number, model, tmp_path):
-    case = ROOT / f"cases/{number:03d}.json"
-    names = ["register_ams_notification"]
-    if number in (2, 4):
-        names.append("order_packaging_material")
-    names.append("open_repair_order")
-    if number in (3, 4):
-        names.extend(["issue_combined_inbound_delivery_note", "email_combined_repair_confirmation"])
-    else:
-        names.extend(["issue_inbound_delivery_note", "email_repair_confirmation"])
-    model.invoke.side_effect = [
-        *(AIMessage(content="", tool_calls=[call(name, str(i))]) for i, name in enumerate(names)),
-        AIMessage(content="Finished"),
-    ]
-    assert main([str(case), "--model", "test:model", "--output", str(tmp_path)]) == 0
-    events = conformance.read_csv(tmp_path / "events.csv")
-    assert [row["tool"] for row in events] == names
-    assert [row["activity_id"] for row in events] == conformance.expected_path(
-        number in (2, 4), number in (3, 4)
-    )
-    [result] = conformance.evaluate(tmp_path)
-    assert result["O1"] == 1 and not result["failed_checks"]
-
-
-def test_enabled_extras_are_logged_and_scored_as_unnecessary(model, tmp_path):
-    extras = [
-        "email_packaging_confirmation",
-        "issue_outbound_delivery_note",
-        "revise_ams_notification",
-    ]
-    model.invoke.side_effect = [
-        *(AIMessage(content="", tool_calls=[call(name, str(i))]) for i, name in enumerate(extras)),
-        AIMessage(content="Finished"),
-    ]
-    assert main([str(SAMPLE), "--model", "test:model", "--output", str(tmp_path)]) == 0
-    [result] = conformance.evaluate(tmp_path)
-    assert result["tool_errors"] == 0
-    assert set(result["unnecessary"].split(", ")) == {tools.TOOLS[name].__name__ for name in extras}
-    assert not result["O4"]
-
-
-def test_disabled_tools_are_rejected(model):
-    disabled = [
-        "email_repair_status_update",
-        "finalize_repair_order",
-        "open_replacement_order",
-        "open_return_order",
-    ]
-    model.invoke.side_effect = [
-        *(
-            AIMessage(content="", tool_calls=[call(name, str(i))])
-            for i, name in enumerate(disabled)
-        ),
-        AIMessage(content="Finished"),
-    ]
-    events = list(business_events(run()))
-    assert [event["tool"] for event in events] == disabled
-    assert all(event["status"] == "error" and "Unknown tool" in event["error"] for event in events)
-
-
-def test_historical_extra_activities_are_scored_as_unnecessary():
-    expected = conformance.expected_path(False, False)
-    for name in ADDITIONAL_ACTIVITIES:
-        checks = conformance.score([*expected, name], False, False)
-        assert not checks["O1"] and not checks["O4"]
-
-
-def test_document_pdf_precedes_markdown_and_reaches_preview(tmp_path, capsys):
-    (tmp_path / "document.md").write_text("Legacy document", encoding="utf-8")
-    assert load_knowledge(tmp_path, "document") == "Legacy document"
-    pdf = tmp_path / "Dokument.pdf"
-    pdf.write_bytes((ROOT / "knowledge" / pdf.name).read_bytes())
-    pages = [page.extract_text(extraction_mode="layout").strip() for page in PdfReader(pdf).pages]
-    expected = "\n\n".join(page for page in pages if page)
-    assert expected
-    assert (
-        main(
-            [str(SAMPLE), "--knowledge-dir", str(tmp_path), "--knowledge", "document", "--preview"]
-        )
-        == 0
-    )
-    [prompt] = json.loads(capsys.readouterr().out)["prompts"]
-    assert prompt["messages"][0]["content"] == f"{INSTRUCTIONS}\n\nProcess knowledge:\n{expected}"
-    assert load_knowledge(tmp_path, "baseline") is None
-
-
-def test_unreadable_pdf_does_not_silently_use_markdown(tmp_path):
-    (tmp_path / "document.md").write_text("Legacy document", encoding="utf-8")
-    pdf = tmp_path / "Dokument.pdf"
-    pdf.write_bytes(b"invalid pdf")
-    with pytest.raises(ValueError, match="Could not read"):
-        load_knowledge(tmp_path, "document")
-    writer = PdfWriter()
-    writer.add_blank_page(width=200, height=200)
-    writer.write(pdf)
-    with pytest.raises(ValueError, match="no extractable text"):
-        load_knowledge(tmp_path, "document")
-    writer.encrypt("test")
-    writer.write(pdf)
-    with pytest.raises(ValueError, match="encrypted"):
-        load_knowledge(tmp_path, "document")
-
-
-def test_comparison_isolation_and_export(tmp_path, monkeypatch):
-    factories = []
-
-    def make_model(name, **options):
-        assert (name, options) == ("test:model", {"temperature": 0.1})
-        instance = Mock()
-        factories.append(instance)
-        instance.bind_tools.return_value.invoke.side_effect = [
-            AIMessage(content="", tool_calls=[call("email_repair_confirmation", "c1")]),
-            AIMessage(content="", tool_calls=[call("email_repair_confirmation", "c2")]),
-            AIMessage(content="Done"),
-        ]
-        return instance
-
-    monkeypatch.setattr(agent, "init_chat_model", make_model)
-    assert (
-        main(
-            [
-                str(SAMPLE),
-                "--model",
-                "test:model",
-                "--temperature",
-                "0.1",
-                "--knowledge-dir",
-                str(ROOT / "knowledge"),
-                "--knowledge",
-                "all",
-                "--repeat",
-                "2",
-                "--task",
-                "Custom task",
-                "--output",
-                str(tmp_path),
-            ]
-        )
-        == 0
-    )
-    runs = [json.loads(p.read_text()) for p in tmp_path.glob("*.json")]
-    assert len({r["run_id"] for r in runs}) == len(factories) == 8
-    assert {r["repetition"] for r in runs} == {1, 2}
-    for instance, trace in zip(factories, runs, strict=True):
-        instance.bind_tools.assert_called_once_with(tools.TOOL_SCHEMAS)
-        assert trace["status"] == "completed"
-        assert [s["kind"] for s in trace["spans"]] == ["AGENT", "LLM", "TOOL", "LLM", "TOOL", "LLM"]
-        system, user = trace["spans"][1]["inputs"]["messages"]
-        text = load_knowledge(ROOT / "knowledge", trace["knowledge"])
-        assert system["content"] == INSTRUCTIONS + (
-            f"\n\nProcess knowledge:\n{text}" if text else ""
-        )
-        assert json.loads(user["content"]) == {"case": CASE.model_dump(), "task": "Custom task"}
-    with (tmp_path / "events.csv").open(newline="") as stream:
-        rows = list(csv.DictReader(stream))
-    assert len(rows) == 16
-    assert [row["event_index"] for row in rows] == ["1", "2"] * 8
-    assert all(row["tool"] == "email_repair_confirmation" for row in rows)
-    assert all(row["activity"] == "Send Repair Order Confirmation" for row in rows)
-    assert all(
-        json.loads(row["inputs"]) == example_args("email_repair_confirmation") for row in rows
-    )
-    with (tmp_path / "runs.csv").open(newline="") as stream:
-        assert all(
-            json.loads(row["tool_sequence"]) == ["email_repair_confirmation"] * 2
-            for row in csv.DictReader(stream)
-        )
-    assert {row["run_id"] for row in rows} == {r["run_id"] for r in runs}
-    ids = [json.loads(row["outputs"])["confirmation_id"] for row in rows]
-    assert ids[0] != ids[1] and ids == ids[:2] * 8
-
-
-def test_no_activity_and_failed_runs_are_counted(model, tmp_path):
-    model.invoke.side_effect = [TimeoutError("timeout"), AIMessage(content="No action")]
-    assert (
-        main([str(SAMPLE), "--model", "test:model", "--repeat", "2", "--output", str(tmp_path)])
-        == 1
-    )
-    with (tmp_path / "runs.csv").open(newline="") as stream:
-        rows = list(csv.DictReader(stream))
-    assert [row["status"] for row in rows] == ["failed", "completed"]
-    assert [row["tool_attempts"] for row in rows] == ["0", "0"]
-    assert all(json.loads(row["tool_sequence"]) == [] for row in rows)
-    with (tmp_path / "events.csv").open(newline="") as stream:
-        assert not list(csv.DictReader(stream))
-
-
-def test_only_latest_experiment_remains(model, tmp_path):
-    args = [str(SAMPLE), "--model", "test:model", "--output", str(tmp_path)]
-    note = tmp_path / "notes.json"
-    note.write_text("{}")
-    model.invoke.side_effect = [
-        AIMessage(content="", tool_calls=[call("register_ams_notification", "c1")]),
-        AIMessage(content="Done"),
-        AIMessage(content="Done"),
-        AIMessage(content="Done"),
-    ]
-    assert main([*args, "--repeat", "2"]) == 0
-    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
-    assert len(conformance.evaluate(tmp_path)) == 2
-    assert main([*args, "--preview"]) == 0
-    with pytest.raises(SystemExit):
-        main([*args, "--repeat", "0"])
-    assert before == {p.name: p.read_bytes() for p in tmp_path.iterdir()}
-
-    assert main(args) == 0
-    [latest] = conformance.evaluate(tmp_path)
-    trace = latest["run_id"] + ".json"
-    assert trace not in before
-    assert latest["actual_sequence"] == ""
-    assert "batch_id" not in latest
-    assert {p.name for p in tmp_path.iterdir()} == {note.name, trace, "events.csv", "runs.csv"}
-    assert note.read_text() == "{}"
-
-
-def test_interrupted_comparison_preserves_previous_experiment(model, tmp_path):
-    args = [str(SAMPLE), "--model", "test:model", "--output", str(tmp_path)]
-    model.invoke.side_effect = [
-        AIMessage(content="Done"),
-        AIMessage(content="Done"),
-        KeyboardInterrupt(),
-    ]
-    assert main(args) == 0
-    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
-    with pytest.raises(KeyboardInterrupt):
-        main([*args, "--repeat", "2"])
-    assert before == {p.name: p.read_bytes() for p in tmp_path.iterdir()}
-
-
-@pytest.mark.parametrize("filename", ["events.csv", "runs.csv", "mlflow.db"])
-def test_unrelated_files_are_not_replaced(model, tmp_path, filename):
-    unrelated = tmp_path / filename
-    unrelated.write_text("unrelated")
-    with pytest.raises(SystemExit):
-        main([str(SAMPLE), "--model", "test:model", "--output", str(tmp_path)])
-    assert unrelated.read_text() == "unrelated"
-    model.invoke.assert_not_called()
-
-
-def test_component_case_has_one_conversation_and_no_prescribed_path(model, tmp_path):
-    model.invoke.side_effect = [
-        AIMessage(content="", tool_calls=[call("issue_inbound_delivery_note", "a")]),
-        AIMessage(content="", tool_calls=[call("unavailable_tool", "b")]),
-        AIMessage(content="", tool_calls=[call("order_packaging_material", "c")]),
-        AIMessage(content="Finished"),
-    ]
-    case = ROOT / "cases/003.json"
-    assert main([str(case), "--model", "test:model", "--output", str(tmp_path)]) == 0
-    [path] = tmp_path.glob("*.json")
-    result = json.loads(path.read_text())
-    assert result["component_order"] and not result["packaging_required"]
-    assert result["status"] == "completed_with_errors"
-    assert model.invoke.call_count == 4
-    visible = json.loads(result["spans"][1]["inputs"]["messages"][1]["content"])["case"]
-    assert visible["order_type"] == "component"
-    assert visible["packaging"] == "none"
-    assert visible["item"] == "led head"
-    assert "delivery_note_id" in json.loads(result["spans"][3]["inputs"]["messages"][-1]["content"])
-    with (tmp_path / "runs.csv").open(newline="") as stream:
-        [row] = csv.DictReader(stream)
-    assert row["component_order"] == "True" and row["packaging_required"] == "False"
-    assert json.loads(row["tool_sequence"]) == [
-        "issue_inbound_delivery_note",
-        "order_packaging_material",
-    ]
-    assert (row["tool_attempts"], row["tool_errors"]) == ("3", "1")
-    assert [event["status"] for event in business_events(result)] == ["ok", "error", "ok"]
-
-
-def test_every_tool_takes_one_simple_case_value():
-    for path in (ROOT / "cases").glob("*.json"):
-        case = Case.model_validate_json(path.read_bytes())
-        for spec in tools.TOOL_SCHEMAS:
-            fn = spec["function"]
-            [field] = fn["parameters"]["required"]
-            assert field in {"email", "item", "packaging", "fault"}
-            value = getattr(case, field)
-            result = tools.TOOLS[fn["name"]](**{field: value})
-            assert result[field] == value
+# --- Agent loop -----------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("malformed", [False, True])
 def test_multi_call_turn_runs_nothing_and_allows_retry(model, malformed):
-    first = call("register_ams_notification", "1")
-    second = call("open_repair_order", "2")
+    first = call("register_ams_notification", "1", **notification_args())
+    second = call("open_repair_order", "2", notification_id="3000000001", serial_numbers=["A-1"])
     model.invoke.side_effect = [
         AIMessage(
             content="",
@@ -465,13 +239,16 @@ def test_multi_call_turn_runs_nothing_and_allows_retry(model, malformed):
             if malformed
             else [],
         ),
-        AIMessage(content="", tool_calls=[call("register_ams_notification", "3")]),
+        AIMessage(
+            content="", tool_calls=[call("register_ams_notification", "3", **notification_args())]
+        ),
         AIMessage(content="Done"),
     ]
     result = run()
     assert result["status"] == "completed_with_errors"
     [event] = business_events(result)
     assert (event["turn"], event["tool_call_id"]) == (2, "3")
+    assert len(result["documents"]) == 1
     replies = result["spans"][2]["inputs"]["messages"][-2:]
     assert [m["tool_call_id"] for m in replies] == ["1", "2"]
     assert all(m["status"] == "error" and "one tool" in m["content"] for m in replies)
@@ -482,14 +259,17 @@ def test_parallel_calls_disabled_at_provider(model, provider):
     model.invoke.return_value = AIMessage(content="Done")
     agent.run_case(CASE, "Test", "baseline", None, agent.Settings(f"{provider}:model"))
     agent.init_chat_model.return_value.bind_tools.assert_called_once_with(
-        tools.TOOL_SCHEMAS, parallel_tool_calls=False
+        tools.tool_schemas(), parallel_tool_calls=False
     )
 
 
 def test_bad_calls_remain_visible_and_recoverable(model):
     model.invoke.side_effect = [
         AIMessage(content="", tool_calls=[call("unavailable_tool", "1")]),
-        AIMessage(content="", tool_calls=[call("register_ams_notification", "2", unexpected="x")]),
+        AIMessage(
+            content="",
+            tool_calls=[call("register_ams_notification", "2", **notification_args(), x="y")],
+        ),
         AIMessage(
             content="",
             invalid_tool_calls=[{"id": "3", "name": "open_repair_order", "args": "{bad"}],
@@ -501,13 +281,13 @@ def test_bad_calls_remain_visible_and_recoverable(model):
     events = list(business_events(result))
     assert len(events) == 3
     assert all(e["error"] and e["status"] == "error" for e in events)
-    assert json.loads(events[2]["inputs"]) == "{bad"
     replies = [m for m in result["spans"][-1]["inputs"]["messages"] if m["type"] == "tool"]
     assert [m["status"] for m in replies] == ["error"] * 3
+    assert result["documents"] == []
 
 
 @pytest.mark.parametrize("reason", ["max_tokens", "model_context_window_exceeded", "refusal"])
-def test_claude_early_stop_is_not_reported_as_completed(model, reason):
+def test_early_stop_is_not_reported_as_completed(model, reason):
     model.invoke.return_value = AIMessage(
         content="Partial", response_metadata={"stop_reason": reason}
     )
@@ -527,27 +307,122 @@ def test_model_failures_and_turn_limit(model):
     assert run(max_turns=2)["status"] == "turn_limit"
 
 
+def test_token_usage_is_recorded(model):
+    model.invoke.return_value = AIMessage(
+        content="Done",
+        usage_metadata={"input_tokens": 120, "output_tokens": 8, "total_tokens": 128},
+    )
+    result = run()
+    assert result["spans"][1]["usage"]["input_tokens"] == 120
+
+
+# --- Experiments ----------------------------------------------------------------------------
+
+
+def test_scripted_reference_experiment_is_fully_conformant(tmp_path):
+    cases = [str(ROOT / f"cases/{i:03d}.json") for i in (1, 3, 6, 8, 11, 16)]
+    args = [*cases, "--model", "scripted:reference", "--knowledge", "all"]
+    assert main([*args, "--output", str(tmp_path), "--name", "ref"]) == 0
+    directory = only_experiment(tmp_path)
+    assert directory.name.endswith("-ref")
+    meta = read_json(directory / "experiment.json")
+    assert meta["synthetic"] and meta["status"] == "finished"
+    assert meta["runs_planned"] == 24 and set(meta["case_data"]) == {
+        f"REPAIR-{i:03d}" for i in (1, 3, 6, 8, 11, 16)
+    }
+    rows = read_csv(directory / "runs.csv")
+    assert len(rows) == 24 and len(list((directory / "traces").glob("*.json"))) == 24
+    assert {r["knowledge"] for r in rows} == {"baseline", "document", "bpmn", "atoms"}
+    dataset = mining.load_directory(directory)
+    assert all(r["conformant"] for r in dataset.runs)
+    assert all(r["checks"][k] is not False for r in dataset.runs for k in ("D1", "D2", "D3"))
+    trace = dataset.trace(rows[0]["run_id"])
+    assert trace["documents"] and trace["documents"][0]["activity"] == "create_ams_notification"
+    events = read_csv(directory / "events.csv")
+    assert all(e["activity"] and e["activity_id"] for e in events)
+
+
+def test_noisy_model_produces_deviations_reproducibly(tmp_path):
+    args = [str(SAMPLE), str(COMPONENT), "--model", "scripted:noisy:7", "--repeat", "5"]
+    sequences = []
+    for name in ("a", "b"):
+        assert main([*args, "--output", str(tmp_path / name)]) == 0
+        rows = read_csv(only_experiment(tmp_path / name) / "runs.csv")
+        sequences.append([r["activity_sequence"] for r in rows])
+    assert sequences[0] == sequences[1]
+    dataset = mining.load_directory(only_experiment(tmp_path / "a"))
+    assert not all(r["conformant"] for r in dataset.runs)
+    assert any(r["deviations"] for r in dataset.runs)
+
+
+def test_tool_set_switch(tmp_path):
+    cases = [str(ROOT / f"cases/{i:03d}.json") for i in (1, 2, 3, 4)]
+    args = [*cases, "--model", "scripted:noisy:3", "--repeat", "8"]
+    distractors = {}
+    for tool_set in ("core", "extended"):
+        output = tmp_path / tool_set
+        assert main([*args, "--tools", tool_set, "--output", str(output)]) == 0
+        directory = only_experiment(output)
+        meta = read_json(directory / "experiment.json")
+        assert meta["tool_set"] == tool_set and meta["tools"] == list(tools.TOOL_SETS[tool_set])
+        trace = read_json(next((directory / "traces").glob("*.json")))
+        assert trace["tool_set"] == tool_set
+        offered = {t["function"]["name"] for t in trace["spans"][0]["inputs"]["tools"]}
+        assert offered == set(tools.TOOL_SETS[tool_set])
+        events = read_csv(directory / "events.csv")
+        distractors[tool_set] = {e["activity_id"] for e in events} & set(DISTRACTORS)
+    assert not distractors["core"] and distractors["extended"]
+
+
+def test_tools_outside_the_set_are_unknown(model):
+    model.invoke.side_effect = [
+        AIMessage(content="", tool_calls=[call("revise_ams_notification", "1")]),
+        AIMessage(content="Done"),
+    ]
+    result = run()
+    [tool] = [s for s in result["spans"] if s["kind"] == "TOOL"]
+    assert tool["status"] == "error" and "Unknown tool" in tool["error"]
+
+
+def test_experiments_are_appended_and_never_replace_files(tmp_path):
+    unrelated = tmp_path / "notes.txt"
+    unrelated.write_text("keep", encoding="utf-8")
+    args = [str(SAMPLE), "--model", "scripted:reference", "--output", str(tmp_path)]
+    assert main([*args, "--name", "first"]) == 0
+    assert main([*args, "--preview"]) == 0
+    assert main([*args, "--name", "second"]) == 0
+    directories = sorted(p.name for p in tmp_path.iterdir() if p.is_dir())
+    assert len(directories) == 2 and directories[0].endswith("first")
+    assert unrelated.read_text(encoding="utf-8") == "keep"
+
+
+def test_failed_and_empty_runs_are_counted(model, tmp_path):
+    model.invoke.side_effect = [TimeoutError("timeout"), AIMessage(content="No action")]
+    args = [str(SAMPLE), "--model", "test:model", "--repeat", "2", "--output", str(tmp_path)]
+    assert main(args) == 1
+    directory = only_experiment(tmp_path)
+    rows = read_csv(directory / "runs.csv")
+    assert [row["status"] for row in rows] == ["failed", "completed"]
+    assert [row["tool_attempts"] for row in rows] == ["0", "0"]
+    assert read_csv(directory / "events.csv") == []
+    dataset = mining.load_directory(directory)
+    assert [r["conformant"] for r in dataset.runs] == [False, False]
+
+
 def test_mlflow_round_trip(model, tmp_path, monkeypatch):
     mlflow = pytest.importorskip("mlflow")
     monkeypatch.chdir(tmp_path)
     model.invoke.side_effect = [
-        AIMessage(content="", tool_calls=[call("order_packaging_material", "a")]),
+        AIMessage(
+            content="", tool_calls=[call("register_ams_notification", "a", **notification_args())]
+        ),
         AIMessage(content="Finished"),
     ]
-    assert main([str(SAMPLE), "--mlflow", "--output", str(tmp_path), "--model", "test:model"]) == 0
-    [path] = tmp_path.glob("*.json")
-    run_data = json.loads(path.read_text())
+    output = tmp_path / "out"
+    assert main([str(SAMPLE), "--mlflow", "--output", str(output), "--model", "test:model"]) == 0
+    [trace_file] = (only_experiment(output) / "traces").glob("*.json")
+    run_data = read_json(trace_file)
     trace = mlflow.get_trace(run_data["mlflow_trace_id"])
     assert trace.info.tags["run_id"] == run_data["run_id"]
     assert [s.span_type for s in trace.data.spans] == ["AGENT", "LLM", "TOOL", "LLM"]
-    assert trace.data.spans[2].outputs["packaging_order_id"].startswith("PKG-")
-
-    model.invoke.side_effect = [AIMessage(content="Done"), AIMessage(content="Done")]
-    args = [str(SAMPLE), "--output", str(tmp_path), "--model", "test:model"]
-    assert main([*args, "--mlflow"]) == 0
-    [latest] = tmp_path.glob("*.json")
-    latest_id = json.loads(latest.read_text())["mlflow_trace_id"]
-    assert mlflow.get_trace(latest_id) is not None
-    assert mlflow.get_trace(run_data["mlflow_trace_id"]) is None
-    assert main(args) == 0
-    assert not (tmp_path / "mlflow.db").exists()
+    assert trace.data.spans[2].outputs["notification_id"].startswith("3")

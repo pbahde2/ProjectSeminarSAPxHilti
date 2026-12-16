@@ -1,0 +1,8 @@
+{
+  "case_id": "REPAIR-011",
+  "item": "rotary head",
+  "fault": "speed unstable",
+  "email": "service@example.org",
+  "packaging": "padded_box",
+  "order_type": "component"
+}

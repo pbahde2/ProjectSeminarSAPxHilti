@@ -1,8 +1,18 @@
 {
   "case_id": "REPAIR-002",
-  "item": "tower light",
-  "fault": "power loss at extension",
-  "email": "betrieb@example.org",
+  "customer": {
+    "customer_number": "C-100458",
+    "name": "Betriebstechnik Maier KG",
+    "email": "betrieb@example.org",
+    "ship_to": "Am Hafen 3, 28217 Bremen"
+  },
   "packaging": "long_box",
-  "order_type": "standard"
+  "order_type": "standard",
+  "items": [
+    {
+      "material": "tower light",
+      "serial_number": "TL-20981",
+      "fault": "power loss at extension"
+    }
+  ]
 }

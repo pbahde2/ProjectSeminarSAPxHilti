@@ -1,0 +1,8 @@
+{
+  "case_id": "REPAIR-013",
+  "item": "fan module",
+  "fault": "vibration",
+  "email": "technik@example.org",
+  "packaging": "large_box",
+  "order_type": "component"
+}

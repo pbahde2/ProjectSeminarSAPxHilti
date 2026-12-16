@@ -1,0 +1,3 @@
+Execute the repair order document creation process for the provided case. The process starts with the “AMS Notification Saved” event and ends with the “Documents Created” event.
+Use the provided case information and any available process knowledge to determine the required activities, their execution order and input parameters.
+All activities must be carried out exclusively using the provided tools, which simulate the SAP system. Complete all required activities before terminating the process execution.

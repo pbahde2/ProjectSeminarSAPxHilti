@@ -1,0 +1,8 @@
+{
+  "case_id": "REPAIR-005",
+  "item": "suction motor",
+  "fault": "no start",
+  "email": "service@example.org",
+  "packaging": "none",
+  "order_type": "component"
+}

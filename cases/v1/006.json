@@ -1,0 +1,8 @@
+{
+  "case_id": "REPAIR-006",
+  "item": "tower light",
+  "fault": "mast jammed",
+  "email": "lager@example.org",
+  "packaging": "none",
+  "order_type": "standard"
+}

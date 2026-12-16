@@ -1,8 +1,18 @@
 {
   "case_id": "REPAIR-008",
-  "item": "dust extractor",
-  "fault": "low suction",
-  "email": "werkstatt@example.org",
+  "customer": {
+    "customer_number": "C-100231",
+    "name": "Werkstatt Huber GmbH",
+    "email": "werkstatt@example.org",
+    "ship_to": "Industriestr. 12, 86899 Landsberg"
+  },
   "packaging": "large_box",
-  "order_type": "standard"
+  "order_type": "standard",
+  "items": [
+    {
+      "material": "dust extractor",
+      "serial_number": "DE-41388",
+      "fault": "low suction"
+    }
+  ]
 }

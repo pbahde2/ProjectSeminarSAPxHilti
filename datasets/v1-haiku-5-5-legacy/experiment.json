@@ -1,0 +1,32 @@
+{
+  "experiment_id": "v1-haiku-5-5-legacy",
+  "name": "v1 \u00b7 Claude Haiku 5.5 \u00b7 20 cases \u00d7 4 knowledge \u00d7 3 efforts \u00d7 5 repetitions",
+  "description": "Imported from the first experiment of the group (v1 tools without document references, one item per case). Timestamps are synthetic; no traces, no tool arguments, so no data-flow checks and no agent-level view.",
+  "schema": "v1",
+  "status": "finished",
+  "synthetic_timestamps": true,
+  "created_at": "2026-12-01T00:00:00+00:00",
+  "runs_finished": 1200,
+  "runs_planned": 1200,
+  "knowledge": [
+    "baseline",
+    "document",
+    "bpmn",
+    "atoms"
+  ],
+  "models": [
+    {
+      "model": "anthropic:claude-haiku-5-5",
+      "effort": "disabled"
+    },
+    {
+      "model": "anthropic:claude-haiku-5-5",
+      "effort": "high"
+    },
+    {
+      "model": "anthropic:claude-haiku-5-5",
+      "effort": "low"
+    }
+  ],
+  "case_data": {}
+}

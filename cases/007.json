@@ -1,8 +1,28 @@
 {
   "case_id": "REPAIR-007",
-  "item": "led head",
-  "fault": "output dim",
-  "email": "disposition@example.org",
+  "customer": {
+    "customer_number": "C-100915",
+    "name": "Bau Disposition Klein GmbH",
+    "email": "disposition@example.org",
+    "ship_to": "Kanalweg 5, 04109 Leipzig"
+  },
   "packaging": "padded_box",
-  "order_type": "component"
+  "order_type": "component",
+  "items": [
+    {
+      "material": "led head",
+      "serial_number": "LH-56230",
+      "fault": "output dim"
+    },
+    {
+      "material": "battery pack",
+      "serial_number": "BP-56231",
+      "fault": "does not charge"
+    },
+    {
+      "material": "charger",
+      "serial_number": "CH-56232",
+      "fault": "no fault reported, part of the set"
+    }
+  ]
 }

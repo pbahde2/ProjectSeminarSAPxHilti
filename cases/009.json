@@ -1,8 +1,18 @@
 {
   "case_id": "REPAIR-009",
-  "item": "rotating laser",
-  "fault": "leveling timeout",
-  "email": "buero@example.org",
+  "customer": {
+    "customer_number": "C-101024",
+    "name": "Ingenieurbuero Fischer",
+    "email": "buero@example.org",
+    "ship_to": "Marktplatz 2, 79098 Freiburg"
+  },
   "packaging": "padded_box",
-  "order_type": "standard"
+  "order_type": "standard",
+  "items": [
+    {
+      "material": "rotating laser",
+      "serial_number": "RL-73009",
+      "fault": "leveling timeout"
+    }
+  ]
 }

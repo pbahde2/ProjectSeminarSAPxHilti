@@ -1,8 +1,18 @@
 {
   "case_id": "REPAIR-014",
-  "item": "air cleaner",
-  "fault": "filter sensor error",
-  "email": "disposition@example.org",
+  "customer": {
+    "customer_number": "C-100915",
+    "name": "Bau Disposition Klein GmbH",
+    "email": "disposition@example.org",
+    "ship_to": "Kanalweg 5, 04109 Leipzig"
+  },
   "packaging": "none",
-  "order_type": "standard"
+  "order_type": "standard",
+  "items": [
+    {
+      "material": "air cleaner",
+      "serial_number": "AC-81020",
+      "fault": "filter sensor error"
+    }
+  ]
 }

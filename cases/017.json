@@ -1,8 +1,18 @@
 {
   "case_id": "REPAIR-017",
-  "item": "concrete scanner",
-  "fault": "scan interrupted",
-  "email": "technik@example.org",
+  "customer": {
+    "customer_number": "C-100577",
+    "name": "Technik Schulz AG",
+    "email": "technik@example.org",
+    "ship_to": "Ringstr. 40, 70173 Stuttgart"
+  },
   "packaging": "none",
-  "order_type": "standard"
+  "order_type": "standard",
+  "items": [
+    {
+      "material": "concrete scanner",
+      "serial_number": "CS-90118",
+      "fault": "scan interrupted"
+    }
+  ]
 }
